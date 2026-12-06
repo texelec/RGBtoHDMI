@@ -1,12 +1,12 @@
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 8a791b9f1c1d2afb94f47a472e465c05a690fe12..09de68562f336338472dfb80b86e9191a2ec5caf 100644
+index 8a791b9f1c1d2afb94f47a472e465c05a690fe12..7aa1f8f7b267647a0875f42ffa48983eb9f22bf9 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -35,6 +35,16 @@ cmake_minimum_required( VERSION 2.8 )
  # cross-compiler's ability to compile a simple program because that will fail
  project( rgb_to_hdmi C ASM )
  
-+option(TEXELEC_SWAP_BUTTONS "Swap SW1 and SW3 GPIO assignments" OFF)
++option(TEXELEC_SWAP_BUTTONS "Swap SW1 and SW3 GPIO assignments" ON)
 +if(TEXELEC_SWAP_BUTTONS)
 +    add_definitions(-DTEXELEC_SWAP_BUTTONS=1)
 +endif()

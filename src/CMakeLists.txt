@@ -35,7 +35,7 @@ cmake_minimum_required( VERSION 2.8 )
 # cross-compiler's ability to compile a simple program because that will fail
 project( rgb_to_hdmi C ASM )
 
-option(TEXELEC_SWAP_BUTTONS "Swap SW1 and SW3 GPIO assignments" OFF)
+option(TEXELEC_SWAP_BUTTONS "Swap SW1 and SW3 GPIO assignments" ON)
 if(TEXELEC_SWAP_BUTTONS)
     add_definitions(-DTEXELEC_SWAP_BUTTONS=1)
 endif()
