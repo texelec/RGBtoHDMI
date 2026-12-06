@@ -1,0 +1,2181 @@
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 8a791b9f1c1d2afb94f47a472e465c05a690fe12..09de68562f336338472dfb80b86e9191a2ec5caf 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -35,6 +35,16 @@ cmake_minimum_required( VERSION 2.8 )
+ # cross-compiler's ability to compile a simple program because that will fail
+ project( rgb_to_hdmi C ASM )
+ 
++option(TEXELEC_SWAP_BUTTONS "Swap SW1 and SW3 GPIO assignments" OFF)
++if(TEXELEC_SWAP_BUTTONS)
++    add_definitions(-DTEXELEC_SWAP_BUTTONS=1)
++endif()
++
++option(ENABLE_MONITOR_FAULT_TEST "Log synthetic EDID and CTA parser fault cases" OFF)
++if(ENABLE_MONITOR_FAULT_TEST)
++    add_definitions(-DENABLE_MONITOR_FAULT_TEST=1)
++endif()
++
+ set( CMAKE_C_FLAGS "${CMAKE_C_FLAGS}" )
+ 
+ # Add any C compiler flags here. The C flags concerned with processor tuning
+@@ -185,8 +195,11 @@ include_directories(${CMAKE_CURRENT_BINARY_DIR})
+ add_custom_target(gitversion ALL)
+ 
+ add_custom_command(
+-    TARGET gitversion
+-    COMMAND bash version.sh
++    TARGET gitversion POST_BUILD
++    COMMAND ${CMAKE_COMMAND}
++        -DPROJECT_SOURCE_DIR=${PROJECT_SOURCE_DIR}
++        -DOUTPUT_FILE=${CMAKE_CURRENT_BINARY_DIR}/gitversion.h
++        -P ${PROJECT_SOURCE_DIR}/version.cmake
+ )
+ 
+ add_dependencies(rgb-to-hdmi gitversion)
+diff --git a/src/cpld.h b/src/cpld.h
+index 477171bbf6ad13718a09a223fa161121278db72b..171ccb632c53c1ae041150d784d3f7ca34cfad20 100644
+--- a/src/cpld.h
++++ b/src/cpld.h
+@@ -61,6 +61,10 @@ typedef struct {
+    int (*show_cal_summary)(int line);
+    void (*show_cal_details)(int line);
+    void (*show_cal_raw)(int line);
++   // Diagnostics/profile-filter only: classify a raw "sample rate" value (as
++   // stored in a profile's sampling= line) as needing more than 6-bit TTL
++   // capture. Optional -- leave NULL if the driver doesn't support this.
++   int (*rate_exceeds_6bit)(int rate_value);
+ } cpld_t;
+ 
+ int diff_N_frames(capture_info_t *capinfo, int n, int elk);
+diff --git a/src/cpld_rgb.c b/src/cpld_rgb.c
+index 1f785616f9a44c4dd936a3c8a30d1deed543095e..4b6aa7ea547320df27c10c52400be6448627125c 100644
+--- a/src/cpld_rgb.c
++++ b/src/cpld_rgb.c
+@@ -2196,6 +2196,21 @@ static int cpld_get_sync_edge() {
+ static void cpld_set_frontend(int value) {
+ }
+ 
++// Diagnostics/profile-filter only: does this raw RGB_RATE_* value (as read
++// from a profile's sampling= line) need more than 6-bit TTL capture?
++static int cpld_rate_exceeds_6bit(int rate_value) {
++    switch (rate_value) {
++        case RGB_RATE_1:
++        case RGB_RATE_1_VSYNC:
++        case RGB_RATE_3:
++        case RGB_RATE_6:
++        case RGB_RATE_4_LEVEL:
++            return 0;
++        default:  // RGB_RATE_9V / RGB_RATE_9LO / RGB_RATE_9HI / RGB_RATE_12 / RGB_RATE_9LO_BLANKED
++            return 1;
++    }
++}
++
+ // =============================================================
+ //  BBC Driver Specific
+ // =============================================================
+@@ -2239,7 +2254,8 @@ cpld_t cpld_bbc = {
+    .set_value = cpld_set_value,
+    .show_cal_summary = cpld_show_cal_summary,
+    .show_cal_details = cpld_show_cal_details,
+-   .show_cal_raw = cpld_show_cal_raw
++   .show_cal_raw = cpld_show_cal_raw,
++   .rate_exceeds_6bit = cpld_rate_exceeds_6bit
+ };
+ 
+ cpld_t cpld_bbcv10v20 = {
+@@ -2271,7 +2287,8 @@ cpld_t cpld_bbcv10v20 = {
+    .set_value = cpld_set_value,
+    .show_cal_summary = cpld_show_cal_summary,
+    .show_cal_details = cpld_show_cal_details,
+-   .show_cal_raw = cpld_show_cal_raw
++   .show_cal_raw = cpld_show_cal_raw,
++   .rate_exceeds_6bit = cpld_rate_exceeds_6bit
+ };
+ 
+ cpld_t cpld_bbcv21v23 = {
+@@ -2303,7 +2320,8 @@ cpld_t cpld_bbcv21v23 = {
+    .set_value = cpld_set_value,
+    .show_cal_summary = cpld_show_cal_summary,
+    .show_cal_details = cpld_show_cal_details,
+-   .show_cal_raw = cpld_show_cal_raw
++   .show_cal_raw = cpld_show_cal_raw,
++   .rate_exceeds_6bit = cpld_rate_exceeds_6bit
+ };
+ 
+ cpld_t cpld_bbcv24 = {
+@@ -2335,7 +2353,8 @@ cpld_t cpld_bbcv24 = {
+    .set_value = cpld_set_value,
+    .show_cal_summary = cpld_show_cal_summary,
+    .show_cal_details = cpld_show_cal_details,
+-   .show_cal_raw = cpld_show_cal_raw
++   .show_cal_raw = cpld_show_cal_raw,
++   .rate_exceeds_6bit = cpld_rate_exceeds_6bit
+ };
+ 
+ cpld_t cpld_bbcv30v62 = {
+@@ -2367,7 +2386,8 @@ cpld_t cpld_bbcv30v62 = {
+    .set_value = cpld_set_value,
+    .show_cal_summary = cpld_show_cal_summary,
+    .show_cal_details = cpld_show_cal_details,
+-   .show_cal_raw = cpld_show_cal_raw
++   .show_cal_raw = cpld_show_cal_raw,
++   .rate_exceeds_6bit = cpld_rate_exceeds_6bit
+ };
+ 
+ 
+@@ -2393,7 +2413,7 @@ cpld_t cpld_rgb_ttl = {
+    .nameBBCprefix = "BBC",
+    .nameRGBprefix = "RGB",
+    .nameYUVprefix = "YUV",
+-   .default_profile = "Commodore/Amiga",
++   .default_profile = "IBM PC Compatible/EGA",
+    .init = cpld_init_rgb_ttl,
+    .get_version = cpld_get_version,
+    .calibrate = cpld_calibrate,
+@@ -2413,7 +2433,8 @@ cpld_t cpld_rgb_ttl = {
+    .set_value = cpld_set_value,
+    .show_cal_summary = cpld_show_cal_summary,
+    .show_cal_details = cpld_show_cal_details,
+-   .show_cal_raw = cpld_show_cal_raw
++   .show_cal_raw = cpld_show_cal_raw,
++   .rate_exceeds_6bit = cpld_rate_exceeds_6bit
+ };
+ 
+ cpld_t cpld_rgb_ttl_24mhz = {
+@@ -2445,7 +2466,8 @@ cpld_t cpld_rgb_ttl_24mhz = {
+    .set_value = cpld_set_value,
+    .show_cal_summary = cpld_show_cal_summary,
+    .show_cal_details = cpld_show_cal_details,
+-   .show_cal_raw = cpld_show_cal_raw
++   .show_cal_raw = cpld_show_cal_raw,
++   .rate_exceeds_6bit = cpld_rate_exceeds_6bit
+ };
+ 
+ // =============================================================
+@@ -2501,7 +2523,8 @@ cpld_t cpld_rgb_analog = {
+    .set_value = cpld_set_value,
+    .show_cal_summary = cpld_show_cal_summary,
+    .show_cal_details = cpld_show_cal_details,
+-   .show_cal_raw = cpld_show_cal_raw
++   .show_cal_raw = cpld_show_cal_raw,
++   .rate_exceeds_6bit = cpld_rate_exceeds_6bit
+ };
+ 
+ cpld_t cpld_rgb_analog_mono = {
+@@ -2533,7 +2556,8 @@ cpld_t cpld_rgb_analog_mono = {
+    .set_value = cpld_set_value,
+    .show_cal_summary = cpld_show_cal_summary,
+    .show_cal_details = cpld_show_cal_details,
+-   .show_cal_raw = cpld_show_cal_raw
++   .show_cal_raw = cpld_show_cal_raw,
++   .rate_exceeds_6bit = cpld_rate_exceeds_6bit
+ };
+ 
+ cpld_t cpld_rgb_analog_24mhz = {
+@@ -2565,5 +2589,6 @@ cpld_t cpld_rgb_analog_24mhz = {
+    .set_value = cpld_set_value,
+    .show_cal_summary = cpld_show_cal_summary,
+    .show_cal_details = cpld_show_cal_details,
+-   .show_cal_raw = cpld_show_cal_raw
++   .show_cal_raw = cpld_show_cal_raw,
++   .rate_exceeds_6bit = cpld_rate_exceeds_6bit
+ };
+\ No newline at end of file
+diff --git a/src/defs.h b/src/defs.h
+index 8856e691146218467baff754e3f8dd14b314dcbe..cf0219be9fdd42aafdea5a38a8f7befd23e5daba 100644
+--- a/src/defs.h
++++ b/src/defs.h
+@@ -275,9 +275,17 @@ typedef struct {
+ // Quad Pixel input on GPIOs 2..13
+ #define PIXEL_BASE   (2)
+ 
++#ifdef TEXELEC_SWAP_BUTTONS
++#define SW1_PIN      (19) // active low; TexElec hardware variant
++#else
+ #define SW1_PIN      (16) // active low
++#endif
+ #define SW2_PIN      (26) // active low
++#ifdef TEXELEC_SWAP_BUTTONS
++#define SW3_PIN      (16) // active low; TexElec hardware variant
++#else
+ #define SW3_PIN      (19) // active low
++#endif
+ #define PSYNC_PIN    (17)
+ #define CSYNC_PIN    (23)
+ #define MODE7_PIN    (25)
+@@ -529,6 +537,10 @@ typedef struct {
+ #define PM_WDOG (volatile uint32_t *)(_get_peripheral_base() + 0x100024)
+ #define PM_PASSWORD 0x5a000000
+ #define PM_RSTC_WRCFG_FULL_RESET 0x00000020
++// BCM283x watchdog: 20-bit countdown, 1 second = 1<<16 ticks (same constants
++// used by the Linux bcm2835_wdt driver). Max ~16s (0xfffff ticks).
++#define PM_WDOG_TIME_SET 0x000fffff
++#define PM_RSTC_WRCFG_CLR 0xffffffcf
+ 
+ #define CM_PASSWORD                         0x5a000000
+ #define CM_PLL_LOADCORE                       (1 << 4)
+diff --git a/src/filesystem.c b/src/filesystem.c
+index 907dcca27c467047f9d5849ef8ce697f1fbbb47f..374f9ab292ba733ecef9c1933618be0e4b731b45 100644
+--- a/src/filesystem.c
++++ b/src/filesystem.c
+@@ -13,9 +13,13 @@
+ #include "defs.h"
+ #include "cache.h"
+ #include "audio/hdmiaudio.h"
++#include "cpld.h"
++#include "info.h"
+ 
+ #define WAV_DATA_END (UNCACHED_MEM_BASE + 0x100000 + 0x14000000)  //128MB + 1MB + 320MB
+ 
++int file_load_raw(char *path, char *buffer, unsigned int buffer_size);
++
+ #define USE_LODEPNG
+ 
+ #ifdef USE_LODEPNG
+@@ -545,8 +549,6 @@ unsigned int file_read_profile(char *profile_name, int saved_config_number, char
+        }
+    }
+ 
+-   log_info("Loading file: %s", path);
+-
+    result = f_read (&file, command_string, buffer_size, &bytes_read);
+ 
+    if (result != FR_OK) {
+@@ -611,6 +613,94 @@ void scan_cpld_filenames(char cpld_filenames[MAX_CPLD_FILENAMES][MAX_FILENAME_WI
+     close_filesystem();
+ }
+ 
++// Diagnostics/profile-filter only: does this profile's "sampling=" line
++// request a rate that needs more than 6-bit TTL capture? Used to hide (not
++// delete) profiles that don't apply when the "Profile List (6-bit only)"
++// feature is enabled. Fails open (returns 0 / "keep visible") if the file
++// can't be read, the active CPLD driver doesn't classify rates, or the
++// filter feature itself is off.
++static int profile_needs_more_than_6bit(char *txt_path) {
++    if (!get_feature(F_PROFILE_FILTER) || !cpld->rate_exceeds_6bit) {
++        return 0;
++    }
++    char buffer[1024];
++    // Use the raw open/read/close (no mount/unmount): this runs while
++    // scan_profiles() still has an open directory handle on the same
++    // filesystem, and file_load()'s close_filesystem() unmounts the card,
++    // which corrupts that in-progress directory scan.
++    int bytes = file_load_raw(txt_path, buffer, sizeof(buffer) - 1);
++    if (bytes <= 0) {
++        return 0;
++    }
++    char *prop = get_prop(buffer, "sampling");
++    if (!prop) {
++        return 0;
++    }
++    param_t *params = cpld->get_params();
++    int cpld_ver = (cpld->get_version() >> VERSION_DESIGN_BIT) & 0x0F;
++    int index = (cpld_ver == DESIGN_ATOM) ? 0 : 1;
++    char *tok = strtok(prop, ",");
++    int i = index;
++    while (tok) {
++        param_t *param = params + i;
++        if (param->key < 0) {
++            break;
++        }
++        if (strcmp(param->label, "Sample Mode") == 0) {
++            return cpld->rate_exceeds_6bit(atoi(tok));
++        }
++        tok = strtok(NULL, ",");
++        i++;
++    }
++    return 0;
++}
++
++// Same idea as profile_needs_more_than_6bit(), but for a sub-profile folder
++// (e.g. Profiles/.../IBM PC Compatible/EGA/): keeps the folder visible if
++// at least one .txt inside it is 6-bit-safe, since the folder itself isn't
++// a single sampling= source. Uses its own DIR/FILINFO (never the caller's)
++// since this runs nested inside scan_profiles()'s own active directory scan.
++static int folder_has_6bit_profile(char *folder_path) {
++    if (!get_feature(F_PROFILE_FILTER) || !cpld->rate_exceeds_6bit) {
++        return 1;
++    }
++    FRESULT res;
++    DIR sub_dir;
++    static FILINFO sub_fno;
++    int found = 0;
++    res = f_opendir(&sub_dir, folder_path);
++    if (res != FR_OK) {
++        return 1;  // can't inspect it -- fail open, keep it visible
++    }
++    for (;;) {
++        res = f_readdir(&sub_dir, &sub_fno);
++        if (res != FR_OK || sub_fno.fname[0] == 0) {
++            break;
++        }
++        if (sub_fno.fattrib & AM_DIR) {
++            continue;  // only one level deep
++        }
++        size_t len = strlen(sub_fno.fname);
++        if (len <= 4 || strcasecmp(sub_fno.fname + len - 4, ".txt") != 0) {
++            continue;
++        }
++        char sub_txt_path[MAX_STRING_SIZE * 3];
++#pragma GCC diagnostic push
++#pragma GCC diagnostic ignored "-Wformat-truncation"
++        // Real paths here never come close to this buffer's size; GCC's
++        // worst-case analysis on nested %s/%s concatenation is overly
++        // pessimistic, and snprintf truncates safely regardless.
++        snprintf(sub_txt_path, sizeof(sub_txt_path), "%s/%s", folder_path, sub_fno.fname);
++#pragma GCC diagnostic pop
++        if (!profile_needs_more_than_6bit(sub_txt_path)) {
++            found = 1;
++            break;
++        }
++    }
++    f_closedir(&sub_dir);
++    return found;
++}
++
+ void scan_profiles(char *prefix, char manufacturer_names[MAX_PROFILES][MAX_PROFILE_WIDTH], char profile_names[MAX_PROFILES][MAX_PROFILE_WIDTH], int has_sub_profiles[MAX_PROFILES], char *path, size_t *mcount, size_t *count) {
+     int initial_count = *count;
+     FRESULT res;
+@@ -619,7 +709,6 @@ void scan_profiles(char *prefix, char manufacturer_names[MAX_PROFILES][MAX_PROFI
+     char fpath[MAX_STRING_SIZE];
+     static FILINFO fno;
+     init_filesystem();
+-    log_info("Reading path: %s", path);
+     res = f_opendir(&dir, path);
+     if (res == FR_OK) {
+         for (;;) {
+@@ -649,7 +738,6 @@ void scan_profiles(char *prefix, char manufacturer_names[MAX_PROFILES][MAX_PROFI
+         qsort(manufacturer_names, *mcount, sizeof *manufacturer_names, string_compare);
+         for (int i = 0; i < *mcount; i++) {
+             sprintf(fpath, "%s/%s", path, manufacturer_names[i]);
+-            log_info("Scanning folder: %s", fpath);
+             res = f_opendir(&dir, fpath);
+             //log_info("result %X", res);
+             if (res == FR_OK) {
+@@ -659,9 +747,12 @@ void scan_profiles(char *prefix, char manufacturer_names[MAX_PROFILES][MAX_PROFI
+                     if (fno.fattrib & AM_DIR && strcmp(fno.fname, PAXHEADER) != 0) {
+                         fno.fname[MAX_PROFILE_WIDTH - 1] = 0;
+                         if (mono_board_detected() == 0 || (mono_board_detected() == 1 && fno.fname[strlen(fno.fname) - 1] != '_')) {
+-                            sprintf(profile_names[*count], "%s%s/%s", prefix, manufacturer_names[i], fno.fname);
+-                            log_info("Found profile: %s",  profile_names[*count]);
+-                            (*count)++;
++                            char sub_folder_path[MAX_STRING_SIZE * 3];
++                            snprintf(sub_folder_path, sizeof(sub_folder_path), "%s/%s", fpath, fno.fname);
++                            if (folder_has_6bit_profile(sub_folder_path)) {
++                                sprintf(profile_names[*count], "%s%s/%s", prefix, manufacturer_names[i], fno.fname);
++                                (*count)++;
++                            }
+                         }
+                     } else {
+                         if (fno.fname[0] != '.' && strlen(fno.fname) > 4 && strcmp(fno.fname, DEFAULTTXT_STRING) != 0) {
+@@ -670,9 +761,12 @@ void scan_profiles(char *prefix, char manufacturer_names[MAX_PROFILES][MAX_PROFI
+                                 fno.fname[MAX_PROFILE_WIDTH - 1] = 0;
+                                 fno.fname[strlen(fno.fname) - 4] = 0;
+                                 if (mono_board_detected() == 0 || (mono_board_detected() == 1 && fno.fname[strlen(fno.fname) - 1] != '_')) {
+-                                    sprintf(profile_names[*count], "%s%s/%s", prefix, manufacturer_names[i], fno.fname);
+-                                    log_info("Found profile: %s",  profile_names[*count]);
+-                                    (*count)++;
++                                    char txt_path[MAX_STRING_SIZE * 2];
++                                    snprintf(txt_path, sizeof(txt_path), "%s/%s.txt", fpath, fno.fname);
++                                    if (!profile_needs_more_than_6bit(txt_path)) {
++                                        sprintf(profile_names[*count], "%s%s/%s", prefix, manufacturer_names[i], fno.fname);
++                                        (*count)++;
++                                    }
+                                 }
+                             }
+                         }
+@@ -809,7 +903,6 @@ int file_load_raw(char *path, char *buffer, unsigned int buffer_size) {
+    FRESULT result;
+    FIL file;
+    unsigned int bytes_read = 0;
+-   log_info("Loading file %s", path);
+    result = f_open(&file, path, FA_READ);
+    if (result != FR_OK) {
+       log_warn("Failed to open %s (result = %d)", path, result);
+@@ -841,7 +934,6 @@ int file_load_chunk_raw(char *path, char *buffer, unsigned int file_offset, unsi
+    FRESULT result;
+    FIL file;
+    unsigned int bytes_read = 0;
+-   log_info("Loading file %s : Chunk 0x%X", path, file_offset);
+    result = f_open(&file, path, FA_READ);
+    if (result != FR_OK) {
+       log_warn("Failed to open %s (result = %d)", path, result);
+diff --git a/src/geometry.c b/src/geometry.c
+index c0b922429cdcb5fab205a62ff6fc5cab081cf9ff..35fe8240e39fc45e959c5f2f06a2465295aaee4b 100644
+--- a/src/geometry.c
++++ b/src/geometry.c
+@@ -38,6 +38,8 @@ static const char *vsync_names[] = {
+    "Force Interlaced"
+ };
+ 
++static int pixelvalve_fallback_active = 0;
++
+ static const char *setup_names[] = {
+    "Normal",
+    "Set Min/Offset",
+@@ -1030,22 +1032,44 @@ int get_vaspect() {
+     return fvaspect;
+ }
+ 
+-int get_hdisplay() {
+-    int v_size = (*PIXELVALVE2_VERTB) & 0xFFFF;
++static void get_pixelvalve_display_size(int *h_size, int *v_size) {
++    int raw_h_size;
++    int raw_v_size;
++
++    raw_v_size = (*PIXELVALVE2_VERTB) & 0xFFFF;
+ #if defined(RPI4)
+-    int h_size = ((*PIXELVALVE2_HORZB) & 0xFFFF) << 1;
+-    if (v_size <= 288) {
+-        h_size <<= 1;
++    raw_h_size = ((*PIXELVALVE2_HORZB) & 0xFFFF) << 1;
++    if (raw_v_size <= 288) {
++        raw_h_size <<= 1;
+     }
+-    if (h_size == 0 && v_size == 0) {
++    if (raw_h_size == 0 || raw_v_size == 0) {
+ #else
+-    int h_size = (*PIXELVALVE2_HORZB) & 0xFFFF;
+-    if (h_size == 720 && v_size == 240) {
++    raw_h_size = (*PIXELVALVE2_HORZB) & 0xFFFF;
++    if (raw_h_size == 720 && raw_v_size == 240) {
+ #endif
+-        log_info("HDMI readback of screen size indicates HDMI not connected (%dx%d) - rebooting", h_size, v_size);
+-        delay_in_arm_cycles_cpu_adjust(1000000000);
+-        reboot();
++        if (!pixelvalve_fallback_active) {
++            log_warn("HDMI readback unavailable (%dx%d); using 640x480 fallback", raw_h_size, raw_v_size);
++        }
++        pixelvalve_fallback_active = 1;
++        *h_size = 640;
++        *v_size = 480;
++        return;
+     }
++
++    pixelvalve_fallback_active = 0;
++    *h_size = raw_h_size;
++    *v_size = raw_v_size;
++}
++
++int geometry_display_fallback_active() {
++    return pixelvalve_fallback_active;
++}
++
++int get_hdisplay() {
++    int h_size;
++    int v_size;
++    get_pixelvalve_display_size(&h_size, &v_size);
++
+     //workaround for 640x480 and 800x480 @50Hz using double rate clock so width gets doubled
+     if (v_size == 480 && h_size == 1280) {
+         h_size = 640;
+@@ -1058,7 +1082,9 @@ int get_hdisplay() {
+ }
+ 
+ int get_vdisplay() {
+-    int v_size = (*PIXELVALVE2_VERTB) & 0xFFFF;
++    int h_size;
++    int v_size;
++    get_pixelvalve_display_size(&h_size, &v_size);
+     if (v_size == 2160 && get_hdisplay() == 1920){
+         v_size = 1080;
+     } else if (v_size <= 288) {
+@@ -1070,7 +1096,9 @@ int get_vdisplay() {
+ }
+ 
+ int get_true_vdisplay() {
+-    int v_size = (*PIXELVALVE2_VERTB) & 0xFFFF;
++    int h_size;
++    int v_size;
++    get_pixelvalve_display_size(&h_size, &v_size);
+     if (v_size == 540 && get_hdisplay() == 1920){
+         v_size <<= 1;
+     }
+diff --git a/src/geometry.h b/src/geometry.h
+index 989ae1ebecdc309a26b5a5dd619e69cd8d2574a0..31a8f1c1bee7a6c2095487ad534ccbbe78c01559 100644
+--- a/src/geometry.h
++++ b/src/geometry.h
+@@ -86,6 +86,7 @@ int get_vaspect();
+ int get_hdisplay();
+ int get_vdisplay();
+ int get_true_vdisplay();
++int geometry_display_fallback_active();
+ void set_setup_mode(int mode);
+ void geometry_hide_pixel_sampling();
+ #endif
+diff --git a/src/logging.c b/src/logging.c
+index 8b9e79385c8d5c62fe1638f313ca668955a95453..bdb34ac501c5f160ef47de4c4bbd33636890147e 100644
+--- a/src/logging.c
++++ b/src/logging.c
+@@ -1,79 +1,132 @@
+ #include <stdio.h>
+ #include <stdarg.h>
+ #include <stdint.h>
++#include <string.h>
+ #include "logging.h"
+ #include "filesystem.h"
+ 
+-#define BUFFER_LENGTH 256*1024
++#define BUFFER_LENGTH (10*1024*1024)
+ #define BUFFER_THRESHOLD (BUFFER_LENGTH - 256)
++// When the buffer fills up, drop this fraction of the oldest lines (at a
++// line boundary) instead of freezing further logging -- keeps the file
++// capped at BUFFER_LENGTH while rolling old entries out for new ones.
++#define ROLL_FRACTION 4
+ static char log_buffer[BUFFER_LENGTH];
+ static int log_pointer = 0;
+ 
++// Makes room for at least `needed` more bytes by discarding the oldest
++// entries (at the next newline after the drop point) if the buffer is full.
++static void log_make_room(int needed) {
++   if (log_pointer + needed < BUFFER_THRESHOLD) {
++      return;
++   }
++   int drop_to = BUFFER_LENGTH / ROLL_FRACTION;
++   char *newline = memchr(log_buffer + drop_to, '\n', (size_t) (log_pointer - drop_to));
++   int drop_point = newline ? (int) (newline - log_buffer) + 1 : drop_to;
++   int remaining = log_pointer - drop_point;
++   memmove(log_buffer, log_buffer + drop_point, (size_t) remaining);
++   log_pointer = remaining;
++   log_buffer[log_pointer] = 0;
++}
++
++static void log_append_text(const char *text) {
++   int length = (int) strlen(text);
++   log_make_room(length);
++   if (length >= BUFFER_LENGTH - log_pointer) {
++      return;
++   }
++   memcpy(log_buffer + log_pointer, text, (size_t) length);
++   log_pointer += length;
++   log_buffer[log_pointer] = 0;
++}
++
++static void log_append(const char *fmt, va_list ap) {
++   log_make_room(512);  // typical worst-case line length; vsnprintf below still bounds-checks
++
++   int remaining = BUFFER_LENGTH - log_pointer;
++   int written = vsnprintf(log_buffer + log_pointer, remaining, fmt, ap);
++   if (written < 0) {
++      return;
++   }
++   if (written >= remaining) {
++      log_buffer[log_pointer] = 0;
++      return;
++   }
++   log_pointer += written;
++}
++
++static void log_message(const char *prefix, const char *fmt, va_list ap) {
++   va_list console_ap;
++   va_list buffer_ap;
++
++   if (prefix != NULL) {
++      printf("%s", prefix);
++   }
++   va_copy(console_ap, ap);
++   vprintf(fmt, console_ap);
++   va_end(console_ap);
++
++    if (prefix != NULL) {
++        log_append_text(prefix);
++    }
++    va_copy(buffer_ap, ap);
++    log_append(fmt, buffer_ap);
++    va_end(buffer_ap);
++    log_append_text("\r\n");
++    printf("\r\n");
++}
++
+ void log_save(char *filename) {
+     file_save_bin(filename, log_buffer, log_pointer);
+ }
+ 
++// Called once at the very start of boot, before any other logging, so that
++// Log.txt persists (rolls, per BUFFER_LENGTH/log_make_room) across resets
++// instead of being replaced by each new boot's content.
++void log_load_existing(char *filename) {
++    int bytes = file_load(filename, log_buffer, BUFFER_THRESHOLD);
++    if (bytes <= 0) {
++        log_pointer = 0;
++        log_buffer[0] = 0;
++        return;
++    }
++    log_pointer = bytes;
++    log_buffer[log_pointer] = 0;
++}
++
+ #ifdef DEBUG
+ void log_debug(const char *fmt, ...) {
+    va_list ap;
+-   printf("DEBUG: ");
+-   log_pointer += sprintf(log_buffer + log_pointer, "DEBUG: ");
+    va_start(ap, fmt);
+-   vprintf(fmt, ap);
+-   log_pointer += vsprintf(log_buffer + log_pointer, fmt, ap);
+-   log_pointer += sprintf(log_buffer + log_pointer, "\r\n");
+-   log_pointer = log_pointer > BUFFER_THRESHOLD ? 0 : log_pointer;
++   log_message("DEBUG: ", fmt, ap);
+    va_end(ap);
+-   printf("\r\n");
+ }
+ #endif
+ 
+-void log_info(const char *fmt, ...) { //can print up to 6 chars very fast (8 char tx fifo buffer minus CR/LF) - assumes buffer is already empty
++void log_info(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+-   vprintf(fmt, ap);
+-   log_pointer += vsprintf(log_buffer + log_pointer, fmt, ap);
+-   log_pointer += sprintf(log_buffer + log_pointer, "\r\n");
+-   log_pointer = log_pointer > BUFFER_THRESHOLD ? 0 : log_pointer;
++   log_message(NULL, fmt, ap);
+    va_end(ap);
+-   printf("\r\n");
+ }
+ 
+ void log_warn(const char *fmt, ...) {
+    va_list ap;
+-   printf("WARN: ");
+-   log_pointer += sprintf(log_buffer + log_pointer, "WARN: ");
+    va_start(ap, fmt);
+-   vprintf(fmt, ap);
+-   log_pointer += vsprintf(log_buffer + log_pointer, fmt, ap);
+-   log_pointer += sprintf(log_buffer + log_pointer, "\r\n");
+-   log_pointer = log_pointer > BUFFER_THRESHOLD ? 0 : log_pointer;
++   log_message("WARN: ", fmt, ap);
+    va_end(ap);
+-   printf("\r\n");
+ }
+ 
+ void log_error(const char *fmt, ...) {
+    va_list ap;
+-   printf("ERROR: ");
+-   log_pointer += sprintf(log_buffer + log_pointer, "ERROR: ");
+    va_start(ap, fmt);
+-   vprintf(fmt, ap);
+-   log_pointer += vsprintf(log_buffer + log_pointer, fmt, ap);
+-   log_pointer += sprintf(log_buffer + log_pointer, "\r\n");
+-   log_pointer = log_pointer > BUFFER_THRESHOLD ? 0 : log_pointer;
++   log_message("ERROR: ", fmt, ap);
+    va_end(ap);
+-   printf("\r\n");
+ }
+ 
+ void log_fatal(const char *fmt, ...) {
+    va_list ap;
+-   printf("FATAL: ");
+-   log_pointer += sprintf(log_buffer + log_pointer, "FATAL: ");
+    va_start(ap, fmt);
+-   vprintf(fmt, ap);
+-   log_pointer += vsprintf(log_buffer + log_pointer, fmt, ap);
+-   log_pointer += sprintf(log_buffer + log_pointer, "\r\n");
+-   log_pointer = log_pointer > BUFFER_THRESHOLD ? 0 : log_pointer;
++   log_message("FATAL: ", fmt, ap);
+    va_end(ap);
+-   printf("\r\n");
+ }
+diff --git a/src/logging.h b/src/logging.h
+index 69d041da12bcd56d2935c584ea5f5b6eabfeae80..884fd4e64860b0bd090d90ada5bea7dfae542feb 100644
+--- a/src/logging.h
++++ b/src/logging.h
+@@ -4,6 +4,7 @@
+ #define LOGGING_H
+ 
+ extern void log_save(char *filename);
++extern void log_load_existing(char *filename);
+ 
+ #ifdef DEBUG
+ extern void log_debug(const char *fmt, ...);
+diff --git a/src/osd.c b/src/osd.c
+index c39e2bd3387ffd9c6d2b6ac5a3c839d93e5303c0..bbc64cd0e77dc4a6b26c73431ab22fe50bcac706 100644
+--- a/src/osd.c
++++ b/src/osd.c
+@@ -510,6 +510,7 @@ static param_t features[] = {
+    {            F_OPTIMISE,  "Optimise Profile",          "optimise", 0,                 1, 1, 1 },
+    {          F_LIVE_DEBUG,        "Debug Info",        "debug_info", 0,                 1, 1, 1 },
+    {          F_DEBUG_MENU,  "Audio Debug Menu",   "debug_info_menu", 0,                 1, 1, 1 },
++   {      F_PROFILE_FILTER, "Profile List (6-bit only)", "profile_filter", 0,             1, 1, 1 },
+ 
+ 
+    {            F_FRONTEND,         "Interface",         "interface", 0,    NUM_FRONTENDS - 1, 1, 0 },
+@@ -579,6 +580,7 @@ typedef struct {
+ 
+ static void info_source_summary(int line);
+ static void info_system_summary(int line);
++static const char *monitor_audio_capability_name(int capability);
+ static void info_help_quickstart(int line);
+ static void info_help_buttons(int line);
+ static void info_help_calibration(int line);
+@@ -603,6 +605,7 @@ static void audio_wav(int line);
+ static void audio_all_wavs(int line);
+ 
+ static void info_test_50hz(int line);
++static int audio_output_available();
+ static void rebuild_geometry_menu(menu_t *menu);
+ static void rebuild_sampling_menu(menu_t *menu);
+ static void rebuild_update_cpld_menu(menu_t *menu);
+@@ -813,6 +816,7 @@ static param_menu_item_t genlock_adjust_ref  = { I_FEATURE, &features[F_GENLOCK_
+ static param_menu_item_t nbuffers_ref        = { I_FEATURE, &features[F_NUM_BUFFERS]       };
+ #endif
+ static param_menu_item_t autoswitch_ref      = { I_FEATURE, &features[F_AUTO_SWITCH]     };
++static param_menu_item_t profile_filter_ref   = { I_FEATURE, &features[F_PROFILE_FILTER]  };
+ static param_menu_item_t return_ref          = { I_FEATURE, &features[F_RETURN_POSITION]         };
+ static param_menu_item_t debug_ref           = { I_FEATURE, &features[F_DEBUG]          };
+ static param_menu_item_t direction_ref       = { I_FEATURE, &features[F_BUTTON_REVERSE]      };
+@@ -994,6 +998,7 @@ static menu_t settings_menu = {
+       (base_menu_item_t *) &hdmi_auto_ref,
+       (base_menu_item_t *) &hdmi_ref,
+       (base_menu_item_t *) &hdmi_standby_ref,
++      (base_menu_item_t *) &profile_filter_ref,
+       (base_menu_item_t *) &return_ref,
+       (base_menu_item_t *) &oclock_cpu_ref,
+       (base_menu_item_t *) &oclock_core_ref,
+@@ -1211,7 +1216,9 @@ static uint32_t double_size_map8_16bpp[0x1000 * 8];
+ static uint32_t normal_size_map8_16bpp[0x1000 * 4];
+ 
+ // Temporary buffer for assembling OSD lines
+-static char message[MAX_STRING_SIZE];
++// Sized beyond MAX_STRING_SIZE so prefixed messages (e.g. "Audio: %s" with
++// get_audio_hardware_string()'s own MAX_STRING_SIZE buffer) can never truncate.
++static char message[MAX_STRING_SIZE + 32];
+ 
+ // Temporary filename for assembling OSD lines
+ static char filename[MAX_STRING_SIZE * 10];
+@@ -1714,6 +1721,9 @@ void set_feature(int num, int value) {
+       break;
+ 
+    case F_AUDIO_CAP:
++        if (value != 0 && !audio_output_available()) {
++           value = 0;
++        }
+       set_parameter(num, value);
+       if (get_system_stable()) {
+           set_feature(F_OVERCLOCK_CORE, get_feature(F_OVERCLOCK_CORE));
+@@ -1958,10 +1968,10 @@ char* get_audio_hardware_string() {
+ 
+ void osd_display_interface(int line) {
+     gpioreg = (volatile uint32_t *)(_get_peripheral_base() + 0x101000UL);
+-    char osdline[256];
++    char osdline[256 + 32];
+     sprintf(osdline, "Interface: %s", get_interface_name());
+     osd_set(line++, 0, osdline);
+-    sprintf(osdline, "Audio: %s", get_audio_hardware_string());
++   snprintf(osdline, sizeof(osdline), "Audio: %s", get_audio_hardware_string());
+     osd_set(line++, 0, osdline);
+     sprintf(osdline, "Scaling: %s", scaling_names[get_parameter(F_SCALING)]);
+     osd_set(line++, 0, osdline);
+@@ -2022,7 +2032,12 @@ static void info_system_summary(int line) {
+    osd_set(line++, 0, message);
+    sprintf(message, "      Interface: %s", get_interface_name());
+    osd_set(line++, 0, message);
+-   sprintf(message, "          Audio: %s", get_audio_hardware_string());
++   snprintf(message, sizeof(message), "          Audio: %s", get_audio_hardware_string());
++   osd_set(line++, 0, message);
++   snprintf(message, sizeof(message), "  Monitor Audio: %s%s%s",
++            monitor_audio_capability_name(get_monitor_audio_capability()),
++            get_monitor_audio_formats()[0] ? " - " : "",
++            get_monitor_audio_formats());
+    osd_set(line++, 0, message);
+ 
+    switch (_get_hardware_id()) {
+@@ -2378,6 +2393,7 @@ unsigned int ptr = 0;
+ }
+ 
+ static void info_save_log(int line) {
++   log_info("TEST: saving runtime Log.txt and EDID.bin");
+    log_save("/Log.txt");
+    file_save_bin("/EDID.bin", EDID_buf, EDID_bufptr);
+    osd_set(line++, 0, "Log.txt and EDID.bin saved to SD card");
+@@ -2389,6 +2405,7 @@ static int old_50hz_state = 0;
+ int current_50hz_state = get_50hz_state();
+ int apparent_width = get_hdisplay();
+ int apparent_height = get_vdisplay();
++   log_info("TEST: 50Hz monitor test entered: resolution=%dx%d genlock=%d", apparent_width, apparent_height, get_parameter(F_GENLOCK_MODE));
+    if (old_50hz_state == 1 && current_50hz_state == 0) {
+       current_50hz_state = 1;
+    }
+@@ -2398,6 +2415,7 @@ int apparent_height = get_vdisplay();
+    if (get_parameter(F_GENLOCK_MODE) == HDMI_EXACT) {
+        switch(current_50hz_state) {
+           case 0:
++            log_info("TEST: 50Hz monitor test result=already_enabled");
+                osd_set(line++, 0, "50Hz support is already enabled");
+                osd_set(line++, 0, "");
+                osd_set(line++, 0, "If menu text is unstable, change the");
+@@ -2406,6 +2424,7 @@ int apparent_height = get_vdisplay();
+                break;
+           case 1:
+                set_force_genlock_range(GENLOCK_RANGE_FORCE_LOW);
++            log_info("TEST: 50Hz monitor test result=enabled_until_reset");
+                set_status_message(" ");
+                osd_set(line++, 0, "50Hz support enabled until reset");
+                osd_set(line++, 0, "");
+@@ -2414,10 +2433,12 @@ int apparent_height = get_vdisplay();
+                osd_set(line++, 0, "to permanently enable 50Hz support.");
+                break;
+           default:
++            log_warn("TEST: 50Hz monitor test result=source_not_50Hz");
+                osd_set(line++, 0, "Unable to test: Source is not 50hz");
+                break;
+        }
+    } else {
++      log_warn("TEST: 50Hz monitor test blocked: genlock_disabled");
+         osd_set(line++, 0, "Unable to test: Genlock disabled");
+    }
+    osd_set(line++, 0, "");
+@@ -2485,6 +2506,15 @@ static int audio_msg1(int line){
+    return line;
+ }
+ 
++static int audio_output_available() {
++   int capability = get_monitor_audio_capability();
++   if (capability == MONITOR_AUDIO_DVI || capability == MONITOR_AUDIO_NOT_ADVERTISED) {
++      set_status_message(capability == MONITOR_AUDIO_DVI ? "Audio unavailable: DVI output" : "Audio unavailable: monitor did not advertise it");
++      return 0;
++   }
++   return 1;
++}
++
+ static int audio_msg2(int line){
+    line++;
+    osd_set(line++, 0, "You can add your own .wav files to /WAVs:");
+@@ -2504,20 +2534,36 @@ static void stop_playing_audio(int line) {
+ }
+ 
+ static void audio_tone(int line) {
+-   set_parameter(F_AUDIO_CAP, 0);
++   log_info("TEST: audio tone entered: monitor_audio_capability=%d", get_monitor_audio_capability());
++   if (!audio_output_available()) {
++      log_warn("TEST: audio tone blocked by monitor capability");
++      log_save("/Log.txt");
++      osd_set(line++, 0, "Audio output unavailable for this monitor");
++      return;
++   }
+    start_tone();
++   log_info("TEST: audio tone started");
++   log_save("/Log.txt");
+    line = audio_msg1(line);
+    osd_set(line++, 0, "Playing test tone...");
+    line = audio_msg2(line);
+ }
+ 
+ static void audio_wav(int line) {
+-   set_parameter(F_AUDIO_CAP, 0);
++   log_info("TEST: WAV entered: monitor_audio_capability=%d wav=%d", get_monitor_audio_capability(), get_parameter(F_WAVS));
++   if (!audio_output_available()) {
++      log_warn("TEST: WAV blocked by monitor capability");
++      log_save("/Log.txt");
++      osd_set(line++, 0, "Audio output unavailable for this monitor");
++      return;
++   }
+    char path[MAX_STRING_SIZE];
+    char temp_buffer[MAX_STRING_SIZE * 4];
+    char *prop;
+    osd_set_clear(line - 1, 0, "Please wait, loading WAV file...");
+    start_audio(wav_names[get_parameter(F_WAVS)]);
++   log_info("TEST: WAV started: %s", wav_names[get_parameter(F_WAVS)]);
++   log_save("/Log.txt");
+    sprintf(path, "Playing: %s", wav_names[get_parameter(F_WAVS)]);
+    line = audio_msg1(line);
+    osd_set(line++, 0, clean_underscore(path));
+@@ -2534,11 +2580,19 @@ static void audio_wav(int line) {
+ }
+ 
+ static void audio_all_wavs(int line) {
+-   set_parameter(F_AUDIO_CAP, 0);
++   log_info("TEST: all WAVs entered: monitor_audio_capability=%d count=%d", get_monitor_audio_capability(), features[F_WAVS].max + 1);
++   if (!audio_output_available()) {
++      log_warn("TEST: all WAVs blocked by monitor capability");
++      log_save("/Log.txt");
++      osd_set(line++, 0, "Audio output unavailable for this monitor");
++      return;
++   }
+    char msg[MAX_STRING_SIZE];
+    sprintf(msg, "Please wait, loading %d WAV files...", features[F_WAVS].max + 1);
+    osd_set_clear(line - 1, 0, msg);
+    start_all_audio(wav_names, features[F_WAVS].max + 1);
++   log_info("TEST: all WAVs started: count=%d", features[F_WAVS].max + 1);
++   log_save("/Log.txt");
+    sprintf(msg, "Playing %d WAVs", features[F_WAVS].max + 1);
+    line = audio_msg1(line);
+    osd_set(line++, 0, msg);
+@@ -6031,7 +6085,9 @@ void osd_update_palette(int hardware_direct) {
+             } else {
+                 RPI_PropertyInit();
+                 RPI_PropertyAddTag(TAG_SET_PALETTE, num_colours, current_palette_data);
+-                RPI_PropertyProcess();
++               if (RPI_PropertyProcess() < 0) {
++                  log_warn("Palette property request failed or timed out; using direct palette update");
++               }
+                 wait_for_fake_pi_fieldsync();  // wait until palette change completed as capture code running on VPU0 will stop the update
+                 write_palette(current_palette_data);  //do direct hardware anyway as mailbox call sometimes fails but is preferable as it is done during VBI
+             }
+@@ -6474,7 +6530,9 @@ void osd_set_noupdate(int line, int attr, char *text) {
+    }
+    attributes[line] = attr;
+    memset(buffer + line * LINELEN, 0, LINELEN);
+-   strncpy(buffer + line * LINELEN, text, LINELEN);
++   // snprintf always null-terminates within LINELEN bytes (unlike strncpy,
++   // which GCC flags here since a too-long text would leave no terminator).
++   snprintf(buffer + line * LINELEN, LINELEN, "%s", text);
+ }
+ 
+ void osd_set(int line, int attr, char *text) {
+@@ -7604,6 +7662,336 @@ int get_existing_frontend(int frontend) {
+     return all_frontends[frontend];
+ }
+ 
++#ifndef ENABLE_MONITOR_FAULT_TEST
++#define ENABLE_MONITOR_FAULT_TEST 0
++#endif
++
++static const char *audio_format_code_name(int code) {
++   switch (code) {
++      case 1:  return "LPCM";
++      case 2:  return "AC-3";
++      case 3:  return "MPEG1";
++      case 4:  return "MP3";
++      case 5:  return "MPEG2";
++      case 6:  return "AAC";
++      case 7:  return "DTS";
++      case 8:  return "ATRAC";
++      case 9:  return "OneBit";
++      case 10: return "DolbyD+";
++      case 11: return "DTS-HD";
++      case 12: return "MAT";
++      case 13: return "DST";
++      case 14: return "WMA-Pro";
++      default: return "Fmt?";
++   }
++}
++
++// Appends a short human-readable summary of one CEA-861 Short Audio Descriptor
++// (3 bytes: format/channels, sample rates, bit depths or max bitrate) for OSD/log
++// diagnostics only; does not affect the real audio hardware/transport path.
++static void append_audio_format_summary(char *out, size_t out_size, const unsigned char *sad) {
++   if (!out || out_size == 0) {
++      return;
++   }
++   int format_code = (sad[0] >> 3) & 0x0f;
++   int max_channels = (sad[0] & 0x07) + 1;
++   int rates = sad[1] & 0x7f;
++   char rate_buf[32] = "";
++   if (rates & 0x01) strcat(rate_buf, "32/");
++   if (rates & 0x02) strcat(rate_buf, "44.1/");
++   if (rates & 0x04) strcat(rate_buf, "48/");
++   if (rates & 0x08) strcat(rate_buf, "88.2/");
++   if (rates & 0x10) strcat(rate_buf, "96/");
++   if (rates & 0x20) strcat(rate_buf, "176.4/");
++   if (rates & 0x40) strcat(rate_buf, "192/");
++   size_t rate_len = strlen(rate_buf);
++   if (rate_len > 0 && rate_buf[rate_len - 1] == '/') {
++      rate_buf[rate_len - 1] = '\0';
++   }
++   size_t used = strlen(out);
++   int n = snprintf(out + used, out_size - used, "%s%s %dch %skHz",
++                     used ? " " : "", audio_format_code_name(format_code), max_channels, rate_buf);
++   if (n < 0 || (size_t)n >= out_size - used) {
++      return;
++   }
++   if (format_code == 1) {
++      int depths = sad[2] & 0x07;
++      used = strlen(out);
++      snprintf(out + used, out_size - used, " %s%s%sbit",
++               (depths & 0x01) ? "16/" : "", (depths & 0x02) ? "20/" : "", (depths & 0x04) ? "24" : "");
++   }
++}
++
++static int parse_cta_audio_data_blocks(const unsigned char *cta, int *audio_advertised, char *format_summary, size_t format_summary_size) {
++   int data_end = cta[2];
++   int data_ptr = 4;
++   int basic_audio = (cta[3] & 0x40) != 0;
++   int audio_data_block_valid = 0;
++
++   if (cta[0] != 0x02 || cta[1] < 3 || data_end < 4 || data_end > 127) {
++      return 0;
++   }
++
++   if (format_summary && format_summary_size > 0) {
++      format_summary[0] = '\0';
++   }
++
++   while (data_ptr < data_end) {
++      int data_length = cta[data_ptr] & 0x1f;
++      int data_next = data_ptr + data_length + 1;
++
++      if (data_next > data_end) {
++         return 0;
++      }
++
++      if ((cta[data_ptr] >> 5) == 1) {
++         if (data_length < 3 || (data_length % 3) != 0) {
++            return 0;
++         }
++         audio_data_block_valid = 1;
++         if (format_summary) {
++            for (int sad_ptr = data_ptr + 1; sad_ptr + 2 < data_next; sad_ptr += 3) {
++               append_audio_format_summary(format_summary, format_summary_size, cta + sad_ptr);
++            }
++         }
++      }
++      data_ptr = data_next;
++   }
++
++   *audio_advertised = basic_audio && audio_data_block_valid;
++   return 1;
++}
++
++static const char *monitor_audio_capability_name(int capability) {
++   switch (capability) {
++      case MONITOR_AUDIO_DVI:
++         return "DVI";
++      case MONITOR_AUDIO_NOT_ADVERTISED:
++         return "NOT_ADVERTISED";
++      case MONITOR_AUDIO_CAPABLE:
++         return "CAPABLE";
++      default:
++         return "UNKNOWN";
++   }
++}
++
++int osd_recheck_monitor(void) {
++   static unsigned int last_check = 0;
++   unsigned int now = _get_cycle_counter();
++   unsigned int interval = (unsigned int) get_cpuspeed() * 1000000U;
++   rpi_mailbox_property_t *buf;
++   int valid_edid = 1;
++   int audio_advertised = 0;
++   int cta_extension = 0;
++   int extensionblocks;
++   int old_capability;
++   int new_capability;
++
++   if (get_monitor_audio_capability() != MONITOR_AUDIO_UNKNOWN && !geometry_display_fallback_active()) {
++      return 0;
++   }
++   if (now - last_check < interval) {
++      return 0;
++   }
++   last_check = now;
++   log_info("MONITOR_RECHECK: started (capability=%d, fallback=%d)", get_monitor_audio_capability(), geometry_display_fallback_active());
++
++#ifndef USE_ARM_CAPTURE
++   terminate_vc_0();
++#endif
++   RPI_PropertyInit();
++   RPI_PropertyAddTag(TAG_GET_EDID_BLOCK, 0);
++   int property_result = RPI_PropertyProcess();
++   buf = RPI_PropertyGet(TAG_GET_EDID_BLOCK);
++   if (property_result < 0 || !buf || !buf->response_ok || buf->byte_length < 128) {
++      log_warn("MONITOR_RECHECK: base EDID unavailable (result=%d)", property_result);
++#ifndef USE_ARM_CAPTURE
++      start_vc_0();
++#endif
++      return 0;
++   }
++
++   int checksum = 0;
++   for (int i = 0; i < 128; i++) {
++      checksum += buf->data.buffer_8[8 + i];
++   }
++   if ((checksum & 0xff) != 0) {
++      log_warn("MONITOR_RECHECK: base EDID checksum failed (%02X)", checksum & 0xff);
++      valid_edid = 0;
++   }
++
++   extensionblocks = buf->data.buffer_8[8 + 126];
++   if (extensionblocks >= 8) {
++      log_warn("MONITOR_RECHECK: EDID extension count %d exceeds supported limit", extensionblocks);
++      valid_edid = 0;
++   }
++
++   for (int blocknum = 1; valid_edid && blocknum <= extensionblocks; blocknum++) {
++      RPI_PropertyInit();
++      RPI_PropertyAddTag(TAG_GET_EDID_BLOCK, blocknum);
++      property_result = RPI_PropertyProcess();
++      buf = RPI_PropertyGet(TAG_GET_EDID_BLOCK);
++      if (property_result < 0 || !buf || !buf->response_ok || buf->byte_length < 128) {
++         valid_edid = 0;
++         break;
++      }
++      checksum = 0;
++      for (int i = 0; i < 128; i++) {
++         checksum += buf->data.buffer_8[8 + i];
++      }
++      if ((checksum & 0xff) != 0) {
++         valid_edid = 0;
++         break;
++      }
++      if (buf->data.buffer_8[8] == 0x02 && buf->data.buffer_8[9] >= 3) {
++         cta_extension = 1;
++         char formats[128];
++         if (!parse_cta_audio_data_blocks(buf->data.buffer_8 + 8, &audio_advertised, formats, sizeof(formats))) {
++            valid_edid = 0;
++            break;
++         }
++         if (audio_advertised) {
++            set_monitor_audio_formats(formats);
++         }
++      }
++   }
++
++#ifndef USE_ARM_CAPTURE
++   start_vc_0();
++#endif
++
++   if (!valid_edid) {
++      log_warn("MONITOR_RECHECK: EDID remains unavailable or invalid");
++      return 0;
++   }
++
++   set_hdmi(cta_extension ? 1 : 0, 0);
++   old_capability = get_monitor_audio_capability();
++   if (!cta_extension) {
++      new_capability = MONITOR_AUDIO_DVI;
++      set_monitor_audio_formats("");
++   } else if (audio_advertised) {
++      new_capability = MONITOR_AUDIO_CAPABLE;
++   } else {
++      new_capability = MONITOR_AUDIO_NOT_ADVERTISED;
++      set_monitor_audio_formats("");
++   }
++   set_monitor_audio_capability(new_capability);
++   log_info("MONITOR_RECHECK: EDID valid, capability %d (%s) formats=%s", new_capability, monitor_audio_capability_name(new_capability), get_monitor_audio_formats());
++   if (old_capability != new_capability || geometry_display_fallback_active()) {
++      set_status_message("Monitor detected; restoring display mode");
++      force_reinit();
++      log_info("MONITOR_RECHECK: requesting framebuffer and genlock reinitialization");
++      log_save("/Log.txt");
++   }
++   return 1;
++}
++
++#if ENABLE_MONITOR_FAULT_TEST
++static void log_monitor_fault_test_cases(void) {
++    const unsigned char empty_block[128] = { 0 };
++    const unsigned char all_ff_block[128] = { [0 ... 127] = 0xFF };
++    unsigned char broken_cea[128];
++    unsigned char good_cea[128];
++   int audio_advertised;
++   int parser_valid;
++
++    memset(broken_cea, 0, sizeof(broken_cea));
++    memset(good_cea, 0, sizeof(good_cea));
++
++    broken_cea[0] = 0x02;
++    broken_cea[1] = 0x03;
++    broken_cea[2] = 0x10;
++    broken_cea[3] = 0x40;
++    broken_cea[4] = 0x00;
++    broken_cea[5] = 0x00;
++    broken_cea[6] = 0x00;
++    broken_cea[7] = 0x00;
++    broken_cea[8] = 0x00;
++    broken_cea[9] = 0x00;
++    broken_cea[10] = 0x00;
++    broken_cea[11] = 0x00;
++    broken_cea[12] = 0x00;
++    broken_cea[13] = 0x00;
++    broken_cea[14] = 0x00;
++    broken_cea[15] = 0x00;
++    broken_cea[16] = 0x00;
++    broken_cea[17] = 0x00;
++    broken_cea[18] = 0x00;
++    broken_cea[19] = 0x00;
++
++    good_cea[0] = 0x02;
++    good_cea[1] = 0x03;
++    good_cea[2] = 0x06;
++    good_cea[3] = 0x40;
++    good_cea[4] = 0x01;
++    good_cea[5] = 0x00;
++    good_cea[6] = 0x00;
++    good_cea[7] = 0x00;
++    good_cea[8] = 0x00;
++    good_cea[9] = 0x00;
++    good_cea[10] = 0x00;
++    good_cea[11] = 0x00;
++    good_cea[12] = 0x00;
++    good_cea[13] = 0x00;
++    good_cea[14] = 0x00;
++    good_cea[15] = 0x00;
++    good_cea[16] = 0x00;
++    good_cea[17] = 0x00;
++    good_cea[18] = 0x00;
++    good_cea[19] = 0x00;
++
++    int base_sum = 0;
++    for (int i = 0; i < 128; i++) {
++        base_sum += empty_block[i];
++    }
++    log_info("MONITOR_FAULT_TEST: empty EDID block checksum=%d -> valid=%d", base_sum & 0xff, (base_sum & 0xff) == 0);
++
++    base_sum = 0;
++    for (int i = 0; i < 128; i++) {
++        base_sum += all_ff_block[i];
++    }
++    log_info("MONITOR_FAULT_TEST: all-0xFF EDID block checksum=%d -> valid=%d", base_sum & 0xff, (base_sum & 0xff) == 0);
++
++    int broken_sum = 0;
++    for (int i = 0; i < 128; i++) {
++        broken_sum += broken_cea[i];
++    }
++    log_info("MONITOR_FAULT_TEST: broken CTA extension checksum=%d -> valid=%d ext_header=%02X %02X %02X %02X",
++        broken_sum & 0xff,
++        (broken_sum & 0xff) == 0,
++        broken_cea[0], broken_cea[1], broken_cea[2], broken_cea[3]);
++
++    int good_sum = 0;
++    for (int i = 0; i < 128; i++) {
++        good_sum += good_cea[i];
++    }
++    log_info("MONITOR_FAULT_TEST: synthetic CTA extension checksum=%d -> valid=%d ext_header=%02X %02X %02X %02X",
++        good_sum & 0xff,
++        (good_sum & 0xff) == 0,
++        good_cea[0], good_cea[1], good_cea[2], good_cea[3]);
++
++   broken_cea[4] = 0x1f;
++   audio_advertised = 0;
++   parser_valid = parse_cta_audio_data_blocks(broken_cea, &audio_advertised, NULL, 0);
++   log_info("MONITOR_FAULT_TEST: truncated CTA data block -> parser_valid=%d audio=%d",
++      parser_valid, audio_advertised);
++
++   broken_cea[2] = 8;
++   audio_advertised = 0;
++   parser_valid = parse_cta_audio_data_blocks(broken_cea, &audio_advertised, NULL, 0);
++   log_info("MONITOR_FAULT_TEST: oversized CTA data block -> parser_valid=%d audio=%d",
++      parser_valid, audio_advertised);
++
++   audio_advertised = 0;
++   parser_valid = parse_cta_audio_data_blocks(good_cea, &audio_advertised, NULL, 0);
++   log_info("MONITOR_FAULT_TEST: valid CTA header with no data blocks -> parser_valid=%d audio=%d",
++      parser_valid, audio_advertised);
++
++    log_info("MONITOR_FAULT_TEST: scenarios are synthetic and do not override the real monitor path");
++}
++#endif
++
+ void osd_init() {
+    const char *prop = NULL;
+    // Precalculate character->screen mapping table
+@@ -7889,9 +8277,6 @@ void osd_init() {
+    scan_rnames(wav_names, "/WAVs", ".wav", 4, &wcount, 0);
+    if (wcount !=0) {
+       features[F_WAVS].max = wcount - 1;
+-      for (int i = 0; i < wcount; i++) {
+-         log_info("FOUND WAV: %i, %s", i, wav_names[i]);
+-      }
+    }
+ 
+    // default resolution entry of not found
+@@ -7906,19 +8291,20 @@ void osd_init() {
+    }
+    if (rcount !=0) {
+       features[F_RESOLUTION].max = rcount - 1;
+-      for (int i = 0; i < rcount; i++) {
+-         log_info("FOUND RESOLUTION: %i, %s", i, resolution_names[i]);
+-      }
+    }
+ 
+    int Vrefresh_lo = 60;
+ 
++#if ENABLE_MONITOR_FAULT_TEST
++   log_monitor_fault_test_cases();
++#endif
++
+    rpi_mailbox_property_t *buf;
+    int table_offset = 8;
+    int blocknum = 0;
+    RPI_PropertyInit();
+    RPI_PropertyAddTag(TAG_GET_EDID_BLOCK, blocknum);
+-   RPI_PropertyProcess();
++   int property_result = RPI_PropertyProcess();
+    buf = RPI_PropertyGet(TAG_GET_EDID_BLOCK);
+    int year = 1990;
+    int product_code = 0;
+@@ -7928,9 +8314,19 @@ void osd_init() {
+    int detectedwidth = 0;
+    int detectedheight = 0;
+    int EIA_CEA_861_extension = 0;
++   int audio_advertised = 0;
++   int valid_edid = 1;
+    char EDID_name[MAX_STRING_SIZE] = "";
+ 
+-   if (buf) {
++   if (property_result >= 0 && buf && buf->response_ok && buf->byte_length >= 128) {
++         int block_checksum = 0;
++         for (int i = 0; i < 128; i++) {
++            block_checksum += buf->data.buffer_8[table_offset + i];
++         }
++         if ((block_checksum & 0xff) != 0) {
++            log_warn("EDID base block checksum failed");
++            valid_edid = 0;
++         }
+        //for(int a=2;a<34;a++){
+        //    log_info("table %d, %08X", (a-2) *4, buf->data.buffer_32[a]);
+        //}
+@@ -7975,16 +8371,24 @@ void osd_init() {
+ 
+        year = year + buf->data.buffer_8[table_offset + 17];
+ 
+-       int extensionblocks = buf->data.buffer_8[table_offset + 126];
++      int extensionblocks = buf->data.buffer_8[table_offset + 126];
+ 
+        if (extensionblocks > 0 && extensionblocks < 8) {
+            for (blocknum = 1; blocknum <= extensionblocks; blocknum++) {
+                log_info("Reading EDID extension block #%d", blocknum);
+                RPI_PropertyInit();
+                RPI_PropertyAddTag(TAG_GET_EDID_BLOCK, blocknum);
+-               RPI_PropertyProcess();
++               property_result = RPI_PropertyProcess();
+                buf = RPI_PropertyGet(TAG_GET_EDID_BLOCK);
+-               if (buf) {
++               if (property_result >= 0 && buf && buf->response_ok && buf->byte_length >= 128) {
++                     int block_checksum = 0;
++                     for (int i = 0; i < 128; i++) {
++                        block_checksum += buf->data.buffer_8[table_offset + i];
++                     }
++                     if ((block_checksum & 0xff) != 0) {
++                        log_warn("EDID extension block %d checksum failed", blocknum);
++                        valid_edid = 0;
++                     }
+                     memcpy(EDID_buf + EDID_bufptr, buf->data.buffer_8 + table_offset, 128);
+                     EDID_bufptr += 128;
+                    //for(int a=2;a<34;a++){
+@@ -7994,7 +8398,16 @@ void osd_init() {
+                    int ptr = 4;
+                    if (buf->data.buffer_8[table_offset] == 0x02 && buf->data.buffer_8[table_offset + 1] == 0x03) { //is it EIA/CEA-861 extension block version 3 (HDMI V1 or later)
+                        EIA_CEA_861_extension = 1;
+-                       if (endptr != (table_offset + 4)) {  // extension with data blocks
++                        unsigned char *cta = buf->data.buffer_8 + table_offset;
++                        char formats[128];
++                        if (!parse_cta_audio_data_blocks(cta, &audio_advertised, formats, sizeof(formats))) {
++                           log_warn("EDID extension block %d has malformed CTA data blocks", blocknum);
++                           valid_edid = 0;
++                        } else if (audio_advertised) {
++                           set_monitor_audio_formats(formats);
++                           log_info("Monitor advertised audio formats: %s", formats);
++                        }
++                        if (endptr != (table_offset + 4)) {  // extension with data blocks
+                            do {
+                                //log_info("hdr %x %x", buf->data.buffer_8[table_offset + ptr] & 0xe0,buf->data.buffer_8[table_offset +ptr] & 0x1f);
+                                int ptrlen = (buf->data.buffer_8[table_offset + ptr] & 0x1f) + ptr + 1;
+@@ -8017,10 +8430,21 @@ void osd_init() {
+                            } while (ptr < endptr);
+                        }
+                    }
+-                }
++                } else if (extensionblocks >= 8) {
++                   log_warn("EDID declares %d extension blocks; supported retrieval limit exceeded", extensionblocks);
++                   valid_edid = 0;
++                   set_status_message("Monitor ID incomplete: set monitor settings manually");
++               } else {
++                  log_warn("EDID extension block %d unavailable", blocknum);
++                  valid_edid = 0;
++               }
+            }
+        }
+-   }
++      } else {
++         log_warn("EDID base block unavailable");
++         valid_edid = 0;
++         set_status_message("Monitor ID unavailable: check cable or set manually");
++      }
+ 
+    char auto_workaround_path[MAX_STRING_SIZE];
+    int force_50hz = 0;
+@@ -8049,14 +8473,14 @@ void osd_init() {
+    log_info("EDID checksum = %X", checksum);
+ 
+    if ((checksum % 0x100) != 0) {
+-       log_info("***EDID checksum FAIL! ...rebooting");
+-       delay_in_arm_cycles_cpu_adjust(200000000);
+-       reboot();
++         log_warn("EDID checksum failed; using monitor fallback");
++         valid_edid = 0;
++         set_status_message("Monitor ID unavailable: check cable or set manually");
++         log_save("/Log.txt");
+     }
+ 
+    log_info("Monitor Name = %s, manufacturer ID = %s, product code = 0x%04X, year = %d", EDID_name, manufacturer_id, product_code, year);
+ 
+-   int valid_edid = 1;
+    if (strcmp(EDID_name, "MZ0404") == 0) {
+        log_info("***EDID name matches MZ0404 embedder ...ignoring declared resolution");
+        valid_edid = 0;
+@@ -8332,7 +8756,7 @@ void osd_init() {
+        }
+    }
+ 
+-   if (hdmi_auto != HDMI_AUTO_OFF) {                   // auto dvi / hdmi
++   if (hdmi_auto != HDMI_AUTO_OFF && valid_edid) {     // auto dvi / hdmi; only trust this EDID read, not a monitor-absent fallback
+       if (EIA_CEA_861_extension == 0 && hdmi_mode != 0) {
+           log_info("Setting HDMI mode to 0");
+           set_hdmi(0, 1);
+@@ -8340,8 +8764,26 @@ void osd_init() {
+           log_info("Setting HDMI mode to 1");
+           set_hdmi(1, 1);
+       }
++   } else if (hdmi_auto != HDMI_AUTO_OFF) {
++      log_info("EDID invalid; keeping saved HDMI mode %d instead of auto-switching", hdmi_mode);
+    }
+ 
++      if (!valid_edid) {
++         set_monitor_audio_capability(MONITOR_AUDIO_UNKNOWN);
++      } else if (get_parameter(F_HDMI_MODE) == 0) {
++         set_monitor_audio_capability(MONITOR_AUDIO_DVI);
++         set_monitor_audio_formats("");
++      } else if (audio_advertised) {
++         set_monitor_audio_capability(MONITOR_AUDIO_CAPABLE);
++      } else {
++         set_monitor_audio_capability(MONITOR_AUDIO_NOT_ADVERTISED);
++         set_monitor_audio_formats("");
++      }
++      log_info("Monitor audio capability = %d (%s, valid_edid=%d, audio_advertised=%d, hdmi_mode=%d) formats=%s",
++         get_monitor_audio_capability(),
++         monitor_audio_capability_name(get_monitor_audio_capability()),
++         valid_edid, audio_advertised, get_parameter(F_HDMI_MODE), get_monitor_audio_formats());
++
+    char name[100];
+    char cpld_path[100] = "/Profiles/";
+    char bbcpath[100] = "/Profiles/";
+@@ -8471,6 +8913,7 @@ void osd_init() {
+ 
+    }
+    set_menu_table();
++   log_save("/Log.txt");
+ }
+ 
+ void live_debug_info() {
+diff --git a/src/osd.h b/src/osd.h
+index 363f3906072eb91a7180bff9fb5584b1e76dfe5f..4801a1480d77794cd0b1122b4ca5b0f92fc44874 100644
+--- a/src/osd.h
++++ b/src/osd.h
+@@ -360,6 +360,7 @@ enum {
+    F_OPTIMISE,
+    F_LIVE_DEBUG,
+    F_DEBUG_MENU,
++   F_PROFILE_FILTER,
+ 
+    F_FRONTEND,       //must be last
+ 
+@@ -368,6 +369,8 @@ enum {
+ };
+ 
+ void osd_init();
++int osd_recheck_monitor(void);
++int get_feature(int num);
+ void osd_clear();
+ void osd_write_palette(int new_active);
+ void osd_set(int line, int attr, char *text);
+diff --git a/src/rgb_to_hdmi.c b/src/rgb_to_hdmi.c
+index 3be0ed812bf5d224ef24f28e92d3ba3efe0cad9b..28c4394fd6debf5b454ed4936f1441a23c459ddc 100644
+--- a/src/rgb_to_hdmi.c
++++ b/src/rgb_to_hdmi.c
+@@ -24,6 +24,7 @@
+ #include "cpld_null.h"
+ #include "geometry.h"
+ #include "filesystem.h"
++#include "rgb_to_hdmi.h"
+ #include "rgb_to_fb.h"
+ #include "jtag/update_cpld.h"
+ #include "vid_cga_comp.h"
+@@ -255,6 +256,8 @@ static int restricted_slew_rate = 0;
+ static unsigned int framebuffer = 0;
+ static unsigned int framebuffer_topbits = 0;
+ static int hdmi_error_ppm = 0;
++static int monitor_audio_capability = MONITOR_AUDIO_UNKNOWN;
++static char monitor_audio_formats[128] = "";
+ static int system_stable = 0;
+ static volatile uint32_t display_list_index = 0;
+ volatile uint32_t* display_list;
+@@ -262,6 +265,9 @@ volatile uint32_t* pi4_hdmi0_regs;
+ 
+ 
+ 
++// The 6-bit-only profile filter (F_PROFILE_FILTER) defaults to off, matching
++// original out-of-box behavior; it's still available as a manual toggle in
++// the Settings Menu for boards that want it.
+ static int parameters[MAX_PARAMETERS] = {0};
+ 
+ 
+@@ -357,11 +363,34 @@ void delay_in_arm_cycles_cpu_adjust(int cycles) {
+ }
+ 
+ void reboot() {
++    log_warn("RESET REQUESTED: reboot_required=0x%02X", reboot_required);
++    log_save("/Log.txt");
+     *PM_WDOG = PM_PASSWORD | 1;
+     *PM_RSTC = PM_PASSWORD | PM_RSTC_WRCFG_FULL_RESET;
+     while(1);
+ }
+ 
++// Stall-recovery watchdog: arms/refreshes the hardware watchdog for
++// `seconds` (independent countdown, runs regardless of what the ARM core is
++// doing). Call once per completed main-loop iteration; if the loop ever
++// hangs (e.g. waiting on vsync/genlock timing that never arrives with no
++// monitor attached) for longer than `seconds` without getting back here,
++// the watchdog fires on its own and forces the same full reset reboot()
++// triggers manually -- automating the manual-reset recovery that already
++// works, instead of hanging forever.
++// seconds <= 0 disarms it (reset-on-expiry config cleared) -- used once a
++// real monitor is confirmed present, so this can't interfere with
++// legitimately long operations (e.g. CPLD firmware updates).
++void pet_watchdog(int seconds) {
++    if (seconds <= 0) {
++        *PM_RSTC = PM_PASSWORD | (*PM_RSTC & PM_RSTC_WRCFG_CLR);
++        return;
++    }
++    uint32_t ticks = ((uint32_t) seconds << 16) & PM_WDOG_TIME_SET;
++    *PM_WDOG = PM_PASSWORD | ticks;
++    *PM_RSTC = PM_PASSWORD | (*PM_RSTC & PM_RSTC_WRCFG_CLR) | PM_RSTC_WRCFG_FULL_RESET;
++}
++
+ // 0     0 Hz     Ground
+ // 1     19.2 MHz oscillator
+ // 2     0 Hz     testdebug0
+@@ -459,6 +488,24 @@ uint32_t palette_address_offset;
+ }
+ 
+ #ifdef USE_PROPERTY_INTERFACE_FOR_FB
++
++// Bounded poll of a display list RAM word until it stops reading as the
++// "not yet written" sentinel (0xff000000), instead of spinning forever.
++// Returns 1 and stores the final value in *out on success; returns 0 on
++// timeout (e.g. no monitor / GPU never updated the display list) so the
++// caller can fail safely instead of hanging the boot.
++#define DISPLAY_LIST_POLL_LIMIT 2000000
++static int poll_display_list_word(uint32_t index, uint32_t sentinel, unsigned int *out) {
++    for (int attempt = 0; attempt < DISPLAY_LIST_POLL_LIMIT; attempt++) {
++        unsigned int value = display_list[index];
++        if (value != sentinel) {
++            *out = value;
++            return 1;
++        }
++    }
++    return 0;
++}
++
+ // this is the current one used
+ static void init_framebuffer(capture_info_t *capinfo) {
+ static int last_width = -1;
+@@ -485,7 +532,9 @@ int height = 0;
+     #endif
+        RPI_PropertyAddTag(TAG_SET_DEPTH, capinfo->bpp);
+ 
+-       RPI_PropertyProcess();
++         if (RPI_PropertyProcess() < 0) {
++             log_warn("Dummy framebuffer property request failed or timed out");
++         }
+ 
+ 
+         // FIXME: A small delay (like the log) is neccessary here
+@@ -572,32 +621,66 @@ int height = 0;
+     RPI_PropertyAddTag(TAG_GET_PHYSICAL_SIZE);
+     RPI_PropertyAddTag(TAG_GET_DEPTH);
+ 
+-    RPI_PropertyProcess();
++        int property_result = RPI_PropertyProcess();
+ 
+     // FIXME: A small delay (like the log) is neccessary here
+     // or the RPI_PropertyGet seems to return garbage
+     delay_in_arm_cycles_cpu_adjust(4000000);
+     log_info("Initialised Framebuffer");
+ 
+-    if ((mp = RPI_PropertyGet(TAG_GET_PHYSICAL_SIZE))) {
+-      width = mp->data.buffer_32[0];
+-      height = mp->data.buffer_32[1];
+-      if (width != adjusted_width || height != adjusted_height) {
+-          log_info("Invalid frame buffer dimensions %d/%d, %d/%d - maybe HDMI not connected - rebooting", width, adjusted_width, height, adjusted_height);
+-          delay_in_arm_cycles_cpu_adjust(1000000000);
+-          reboot();
++        if (property_result < 0) {
++            log_warn("Framebuffer property request failed or timed out; retaining previous framebuffer state");
++        }
++
++        if (property_result >= 0 && (mp = RPI_PropertyGet(TAG_GET_PHYSICAL_SIZE)) && mp->response_ok) {
++      if (mp->byte_length >= 8) {
++          width = mp->data.buffer_32[0];
++          height = mp->data.buffer_32[1];
++                    if (width == 0 || height == 0) {
++                            log_warn("Framebuffer physical-size reply contained zero dimensions; retaining previous geometry");
++                    } else if (width != adjusted_width || height != adjusted_height) {
++              log_warn("Framebuffer dimensions %d/%d differ from requested %d/%d; continuing", width, height, adjusted_width, adjusted_height);
++          }
++      } else {
++          log_warn("Framebuffer physical-size reply shorter than expected; ignoring stale data");
+       }
++    } else {
++      log_warn("Framebuffer physical-size query failed or timed out; using requested geometry");
+     }
+ 
+-    if ((mp = RPI_PropertyGet(TAG_GET_PITCH))) {
+-      capinfo->pitch = mp->data.buffer_32[0];
++    if (property_result >= 0 && (mp = RPI_PropertyGet(TAG_GET_PITCH)) && mp->response_ok) {
++      if (mp->byte_length >= 4) {
++          if (mp->data.buffer_32[0] != 0) {
++              capinfo->pitch = mp->data.buffer_32[0];
++          } else {
++              log_warn("Framebuffer pitch reply contained zero; retaining previous pitch");
++          }
++      } else {
++          log_warn("Framebuffer pitch reply shorter than expected; ignoring stale data");
++      }
+       //log_info("Pitch: %d bytes", capinfo->pitch);
++    } else {
++      log_warn("Framebuffer pitch query failed or timed out; keeping existing pitch");
+     }
+ 
+-    if ((mp = RPI_PropertyGet(TAG_ALLOCATE_BUFFER))) {
+-      framebuffer = (unsigned int)mp->data.buffer_32[0];
+-      // On the Pi 2/3 the mailbox returns the address with bits 31..30 set, which is wrong
+-      capinfo->fb = (unsigned char *)(framebuffer & 0x3fffffff);
++    if (property_result >= 0 && (mp = RPI_PropertyGet(TAG_ALLOCATE_BUFFER)) && mp->response_ok) {
++      if (mp->byte_length >= 4) {
++          if (mp->data.buffer_32[0] != 0) {
++              framebuffer = (unsigned int)mp->data.buffer_32[0];
++              // On the Pi 2/3 the mailbox returns the address with bits 31..30 set, which is wrong
++              capinfo->fb = (unsigned char *)(framebuffer & 0x3fffffff);
++          } else {
++              log_warn("Framebuffer allocation reply contained a null address; retaining previous framebuffer");
++          }
++      } else {
++          log_warn("Framebuffer allocation reply shorter than expected; ignoring stale data");
++      }
++    } else {
++      log_warn("Framebuffer allocation failed or timed out; leaving framebuffer address unchanged");
++    }
++
++    if (capinfo->fb == NULL || capinfo->pitch <= 0 || width <= 0 || height <= 0) {
++        log_warn("Framebuffer state is incomplete after property request: fb=%08X pitch=%d size=%dx%d", (unsigned int)capinfo->fb, capinfo->pitch, width, height);
+     }
+ 
+ 
+@@ -620,13 +703,15 @@ int height = 0;
+     wait_for_pi_fieldsync();
+     wait_for_pi_fieldsync();
+     unsigned int dli;
++    int display_list_valid = 1;
+     //read the index pointer into the display list RAM
+     display_list_index = (uint32_t) *SCALER_DISPLIST1;
+     display_list_offset = 0;
+     for(int i = 6; i > 3; i--) {
+-        do {
+-            dli = display_list[display_list_index + i];
+-        } while (dli == 0xff000000);
++        if (!poll_display_list_word(display_list_index + i, 0xff000000, &dli)) {
++            display_list_valid = 0;
++            break;
++        }
+         if ((dli & 0x3fffffff) == (framebuffer & 0x3fffffff)) {         //start of frame buffer moves in position depending on scaling and resolution so search for it
+             display_list_offset = i;
+         }
+@@ -639,24 +724,33 @@ int height = 0;
+ #endif
+     }
+ 
+-    do {
+-        framebuffer_topbits = display_list[display_list_index + display_list_offset];
+-    } while (framebuffer_topbits == 0xff000000);
++    if (display_list_valid && !poll_display_list_word(display_list_index + display_list_offset, 0xff000000, &framebuffer_topbits)) {
++        display_list_valid = 0;
++    }
+     framebuffer_topbits &= 0xc0000000;
+ 
+-    // modify display list if 16bpp to switch from RGB 565 to ARGB 4444
+-    if (capinfo->bpp == 16) {
+-        do {
+-            dli = display_list[display_list_index];
+-        } while (dli == 0xFF000000);
+-        display_list[display_list_index] = (dli & ~0x600f) | (PIXEL_ORDER << 13) | PIXEL_FORMAT;
+-        //log_info("Modified display list word at %08X = %08X", display_list_index, display_list[display_list_index]);
++    if (!display_list_valid) {
++        // GPU never produced a valid display list entry (e.g. no monitor / failed
++        // framebuffer allocation): don't hang, and don't touch the display list or
++        // palette based on unconfirmed data. Mark the offset invalid so downstream
++        // users of display_list_offset (e.g. write_palette) skip it safely.
++        display_list_offset = -1;
++        log_warn("Display list did not become valid; skipping display list/palette update this cycle");
++    } else {
++        // modify display list if 16bpp to switch from RGB 565 to ARGB 4444
++        if (capinfo->bpp == 16) {
++            if (poll_display_list_word(display_list_index, 0xFF000000, &dli)) {
++                display_list[display_list_index] = (dli & ~0x600f) | (PIXEL_ORDER << 13) | PIXEL_FORMAT;
++                //log_info("Modified display list word at %08X = %08X", display_list_index, display_list[display_list_index]);
++            } else {
++                log_warn("Display list word for 16bpp pixel format patch never became valid; skipping");
++            }
++        }
+ 
++        //Initialize the palette
++        osd_update_palette(0);
+     }
+ 
+-    //Initialize the palette
+-    osd_update_palette(0);
+-
+     //log_info("Size: %dx%d (req %dx%d). Addr: %8.8X (%8.8X)", width, height, capinfo->width, capinfo->height, (unsigned int)capinfo->fb, framebuffer);
+     log_info("Size: %dx%d (req %dx%d). Addr: %8.8X (%8.8X) Offset = %d, %1X", width, height, capinfo->width, capinfo->height, (unsigned int)capinfo->fb, framebuffer, display_list_offset, framebuffer_topbits >> 28);
+ }
+@@ -1793,7 +1887,8 @@ static void init_hardware() {
+    _init_cycle_counter();
+    RPI_SetGpioPinFunction(MODE7_PIN,    FS_OUTPUT);
+    RPI_SetGpioValue(MODE7_PIN,          1);
+-   get_hdisplay(); //forces early reboot if no hdmi connector fitted
++    log_info("Early HDMI geometry probe: %dx%d", get_hdisplay(), get_vdisplay());
++    log_save("/Log.txt");
+ 
+ #ifdef RPI4
+    *EMMC_LEGACY = *EMMC_LEGACY | 2;  //bit enables legacy SD controller
+@@ -2696,7 +2791,9 @@ void DPMS(int dpms_state) {
+        // rpi_mailbox_property_t *mp;
+         RPI_PropertyInit();
+         RPI_PropertyAddTag(TAG_BLANK_SCREEN, dpms_state);
+-        RPI_PropertyProcess();
++        if (RPI_PropertyProcess() < 0) {
++            log_warn("DPMS property request failed or timed out; continuing with capture restart");
++        }
+         //todo fix wrong buffer after call?
+         //have to wait for field sync for display list to be updated
+         wait_for_fake_pi_fieldsync();
+@@ -2856,6 +2953,26 @@ int get_50hz_state() {
+     }
+     return -1;
+ }
++
++void set_monitor_audio_capability(int capability) {
++    monitor_audio_capability = capability;
++}
++
++int get_monitor_audio_capability() {
++    return monitor_audio_capability;
++}
++
++// Diagnostics only (OSD/logging): the audio formats the monitor's EDID advertised.
++// Does not affect the real audio hardware/transport path in src/audio/.
++void set_monitor_audio_formats(const char *formats) {
++    strncpy(monitor_audio_formats, formats, sizeof(monitor_audio_formats) - 1);
++    monitor_audio_formats[sizeof(monitor_audio_formats) - 1] = '\0';
++}
++
++const char *get_monitor_audio_formats() {
++    return monitor_audio_formats;
++}
++
+ void set_hdmi_auto(int value, int reboot) {
+     parameters[F_HDMI_AUTO] = value;
+     if (reboot == 0) {
+@@ -3357,6 +3474,7 @@ void rgb_to_hdmi_main() {
+    int last_sync_edge = -1;
+    int last_gscaling = -1;
+    int refresh_osd = 0;
++    int boot_diagnostics = 1;
+    char osdline[80];
+    capture_info_t last_capinfo;
+    clk_info_t last_clkinfo;
+@@ -3429,14 +3547,37 @@ void rgb_to_hdmi_main() {
+            log_info("Second core NOT available");
+        }
+    }
+-   initialise_audio_capture_on_VC1();
++    log_info("Boot checkpoint: before audio hardware detection");
++    log_save("/Log.txt");
++    initialise_audio_capture_on_VC1();
++    log_info("Boot checkpoint: audio hardware detection complete");
++    log_save("/Log.txt");
+ 
+    while (1) {
+       log_info("-----------------------LOOP------------------------");
++        // Only arm the stall-recovery watchdog while there's no confirmed
++        // monitor (unknown capability / geometry fallback) -- this is the
++        // scenario that was observed to hang, and scoping it this way means
++        // it can never interfere with a normal, longer-running operation
++        // (e.g. a CPLD firmware update) once a real monitor is present.
++        if (get_monitor_audio_capability() == MONITOR_AUDIO_UNKNOWN || geometry_display_fallback_active()) {
++            pet_watchdog(15);
++        } else {
++            pet_watchdog(0);
++        }
++        osd_recheck_monitor();
+       if (parameters[F_PROFILE] != last_profile || last_saved_config_number != parameters[F_SAVED_CONFIG]) {
+           last_subprofile  = -1;
+       }
++      if (boot_diagnostics) {
++          log_info("Boot checkpoint: before setup_profile");
++          log_save("/Log.txt");
++      }
+       setup_profile(parameters[F_PROFILE] != last_profile || last_subprofile != parameters[F_SUB_PROFILE] || last_saved_config_number != parameters[F_SAVED_CONFIG]);
++      if (boot_diagnostics) {
++          log_info("Boot checkpoint: setup_profile complete");
++          log_save("/Log.txt");
++      }
+       if ((parameters[F_AUTO_SWITCH] != AUTOSWITCH_OFF) && sub_profiles_available(parameters[F_PROFILE]) && ((result & (RET_SYNC_TIMING_CHANGED | RET_SYNC_STATE_CHANGED)) || parameters[F_PROFILE] != last_profile || last_subprofile != parameters[F_SUB_PROFILE] || restart_profile)) {
+          int new_sub_profile = autoswitch_detect(one_line_time_ns, lines_per_vsync, capinfo->detected_sync_type & SYNC_BIT_MASK);
+          if (new_sub_profile >= 0) {
+@@ -3464,7 +3605,15 @@ void rgb_to_hdmi_main() {
+       last_saved_config_number = parameters[F_SAVED_CONFIG];
+       last_gscaling = gscaling;
+       //log_info("Setting up frame buffer");
++      if (boot_diagnostics) {
++          log_info("Boot checkpoint: before init_framebuffer");
++          log_save("/Log.txt");
++      }
+       init_framebuffer(capinfo);
++      if (boot_diagnostics) {
++          log_info("Boot checkpoint: init_framebuffer complete");
++          log_save("/Log.txt");
++      }
+       //log_info("Done setting up frame buffer");
+       //log_info("Peripheral base = %08X", _get_peripheral_base());
+ 
+@@ -3749,6 +3898,11 @@ void rgb_to_hdmi_main() {
+          log_debug("Entering rgb_to_fb, flags=%08x", flags);
+          result = rgb_to_fb(capinfo, flags);
+          log_debug("Leaving rgb_to_fb, result=%04x", result);
++         if (boot_diagnostics) {
++             log_info("Boot checkpoint: first rgb_to_fb complete, result=%04x", result);
++             log_save("/Log.txt");
++             boot_diagnostics = 0;
++         }
+       //log_info("Audio capture error count = %d", SMI_DSR0[5]);
+          capinfo->palette_control = old_palette_control;
+          flags = old_flags;
+@@ -3963,15 +4117,17 @@ void kernel_main(unsigned int r0, unsigned int r1, unsigned int atags)
+     RPI_PropertyAddTag(TAG_SET_PHYSICAL_SIZE, 64, 64);
+     RPI_PropertyAddTag(TAG_SET_VIRTUAL_SIZE, 64, 64);
+     RPI_PropertyAddTag(TAG_SET_DEPTH, capinfo->bpp);
+-    RPI_PropertyProcess();
++    int initial_property_result = RPI_PropertyProcess();
+         // FIXME: A small delay (like the log) is neccessary here
+         // or the RPI_PropertyGet seems to return garbage
+     int k = 0;
+     for (int j = 0; j < 100000; j++) {
+         k = k + j;
+     }
+-    if ((mp = RPI_PropertyGet(TAG_ALLOCATE_BUFFER))) {
++        if (initial_property_result >= 0 && (mp = RPI_PropertyGet(TAG_ALLOCATE_BUFFER)) && mp->response_ok && mp->byte_length >= 4) {
+       frame_buffer_start = (unsigned int)mp->data.buffer_32[0];
++        } else {
++            log_warn("Initial framebuffer allocation response unavailable; disabling cached screen setup");
+     }
+     frame_buffer_start &= 0x3fffffff;
+ #if defined(USE_CACHED_SCREEN)
+@@ -3981,6 +4137,7 @@ void kernel_main(unsigned int r0, unsigned int r1, unsigned int atags)
+ #endif
+     //_enable_unaligned_access();  //do not use for an armv6 to armv8 compatible binary
+ 
++    log_load_existing("/Log.txt");
+     log_info("***********************RESET***********************");
+     log_info("RGB to HDMI booted");
+ #ifdef USE_ARM_CAPTURE
+diff --git a/src/rgb_to_hdmi.h b/src/rgb_to_hdmi.h
+index e240ac4f7c2626e8c3981da93dad119036f88cd3..c4a27e3eb5e6b47edfe8c49c50330c179e6d88c6 100644
+--- a/src/rgb_to_hdmi.h
++++ b/src/rgb_to_hdmi.h
+@@ -1,6 +1,13 @@
+ #ifndef RGB_TO_HDMI_H
+ #define RGB_TO_HDMI_H
+ 
++enum monitor_audio_capability {
++	MONITOR_AUDIO_UNKNOWN,
++	MONITOR_AUDIO_DVI,
++	MONITOR_AUDIO_NOT_ADVERTISED,
++	MONITOR_AUDIO_CAPABLE
++};
++
+ // Property setters/getters
+ void set_config_overscan(int l, int r, int t, int b);
+ void get_config_overscan(int *l, int *r, int *t, int *b);
+@@ -17,6 +24,11 @@ void set_hdmi_auto(int value, int reboot);
+ void set_scaling(int mode, int reboot);
+ void set_frontend(int value, int save);
+ void set_general_reboot();
++void pet_watchdog(int seconds);
++void set_monitor_audio_capability(int capability);
++int get_monitor_audio_capability();
++void set_monitor_audio_formats(const char *formats);
++const char *get_monitor_audio_formats();
+ void set_ntsccolour(int value);
+ void set_timingset(int value);
+ int  get_adjusted_ntscphase();
+diff --git a/src/rpi-mailbox-interface.c b/src/rpi-mailbox-interface.c
+index 41d521584979910e17fd64af1cf80278f2d92c04..f41afa94ee1c20c1ca1ddd64d02c22ef42d8fe98 100644
+--- a/src/rpi-mailbox-interface.c
++++ b/src/rpi-mailbox-interface.c
+@@ -264,6 +264,12 @@ static int RPI_PropertyProcessInternal( int debug )
+ 
+     result = RPI_Mailbox0Read( MB0_TAGS_ARM_TO_VC );
+ 
++    if (result < 0) {
++       memset(pt, 0, PROP_BUFFER_SIZE);
++       log_warn("Mailbox property response timed out or failed; clearing stale property contents");
++       return -1;
++    }
++
+     if (debug) {
+        for(int i = 0; i < (pt[PT_OSIZE] >> 2); i++ )
+           log_info( "Response: %3d %8.8X", i, pt[i] );
+@@ -317,14 +323,36 @@ rpi_mailbox_property_t* RPI_PropertyGet( rpi_mailbox_tag_t tag)
+ {
+     static rpi_mailbox_property_t property;
+     int* tag_buffer = NULL;
++    int total_words;
++    unsigned int total_bytes;
++    int terminator_found = 0;
+ 
+     property.tag = tag;
++    property.response_ok = 0;
++    property.byte_length = 0;
++    memset(property.data.buffer_8, 0, sizeof(property.data.buffer_8));
++
++    total_bytes = (unsigned int) pt[PT_OSIZE];
++    if (total_bytes < 12 || total_bytes > PROP_BUFFER_SIZE || (total_bytes & 3) != 0) {
++        return NULL;
++    }
++    total_words = (int) (total_bytes >> 2);
+ 
+     /* Get the tag from the buffer. Start at the first tag position  */
+     int index = 2;
+ 
+-    while( index < ( pt[PT_OSIZE] >> 2 ) )
++    while( index < total_words )
+     {
++        if( index + 2 >= total_words ) {
++            break;
++        }
++
++        /* A zero tag terminates a valid property response. */
++        if (pt[index] == 0) {
++            terminator_found = 1;
++            break;
++        }
++
+         /* log_debug( "Test Tag: [%d] %8.8X", index, pt[index] ); */
+         if( pt[index] == tag )
+         {
+@@ -333,15 +361,38 @@ rpi_mailbox_property_t* RPI_PropertyGet( rpi_mailbox_tag_t tag)
+         }
+ 
+         /* Progress to the next tag if we haven't yet discovered the tag */
+-        index += ( pt[index + 1] >> 2 ) + 3;
++        unsigned int value_size = (unsigned int) pt[index + 1];
++        unsigned int tag_words;
++        if (value_size > PROP_BUFFER_SIZE - 12) {
++            break;
++        }
++        tag_words = (value_size + 3) >> 2;
++        if (tag_words > (unsigned int) (total_words - index - 3)) {
++            break;
++        }
++        index += (int) tag_words + 3;
+     }
+ 
+     /* Return NULL of the property tag cannot be found in the buffer */
++    if( tag_buffer == NULL && !terminator_found )
++        return NULL;
+     if( tag_buffer == NULL )
+         return NULL;
+ 
+     /* Return the required data */
++    unsigned int value_size = (unsigned int) tag_buffer[T_OVALUE_SIZE];
++    if (value_size > PROP_BUFFER_SIZE - 12 ||
++        (unsigned int) (tag_buffer - pt) + 3 + ((value_size + 3) >> 2) > (unsigned int) total_words) {
++        property.byte_length = 0;
++        return &property;
++    }
++    property.response_ok = (tag_buffer[T_ORESPONSE] & 0x80000000) != 0;
+     property.byte_length = tag_buffer[T_ORESPONSE] & 0xFFFF;
++    if (!property.response_ok || property.byte_length > (int) value_size || property.byte_length > sizeof(property.data.buffer_8)) {
++        property.byte_length = 0;
++        return &property;
++    }
++
+     memcpy( property.data.buffer_8, &tag_buffer[T_OVALUE], property.byte_length );
+ 
+     return &property;
+diff --git a/src/rpi-mailbox-interface.h b/src/rpi-mailbox-interface.h
+index cf619d29ec6283d62f33d5435dfcb7bbfbb0475c..3f47e4a72c494edc25731d7b0ca693154771a27c 100644
+--- a/src/rpi-mailbox-interface.h
++++ b/src/rpi-mailbox-interface.h
+@@ -117,6 +117,7 @@ typedef enum {
+ typedef struct {
+    int tag;
+    int byte_length;
++   int response_ok;
+    union {
+       int value_32;
+       unsigned char buffer_8[PROP_SIZE];
+diff --git a/src/rpi-mailbox.c b/src/rpi-mailbox.c
+index 1115fc42373ebf612e3749812f8789394a1d3c64..ab1ca0411632953206b2c50224863615318cd670 100644
+--- a/src/rpi-mailbox.c
++++ b/src/rpi-mailbox.c
+@@ -3,6 +3,7 @@
+ #include "rpi-gpio.h"
+ #include "rpi-mailbox.h"
+ 
++#define RPI_MAILBOX_TIMEOUT 100000000U
+ 
+ /* Mailbox 0 mapped to it's base address */
+ static mailbox_t* rpiMailbox0;
+@@ -19,7 +20,13 @@ void RPI_Mailbox0Write( mailbox0_channel_t channel, int value )
+ 
+     /* Wait until the mailbox becomes available and then write to the mailbox
+        channel */
+-    while( ( rpiMailbox0->Status & ARM_MS_FULL ) != 0 ) { }
++   for (volatile uint32_t timeout = 0;
++       (rpiMailbox0->Status & ARM_MS_FULL) != 0 && timeout < RPI_MAILBOX_TIMEOUT;
++       timeout++) { }
++
++   if ((rpiMailbox0->Status & ARM_MS_FULL) != 0) {
++      return;
++   }
+ 
+     /* Write the modified value + channel number into the write register */
+     rpiMailbox0->Write = value;
+@@ -34,11 +41,14 @@ int RPI_Mailbox0Read( mailbox0_channel_t channel )
+     int value = -1;
+ 
+     /* Keep reading the register until the desired channel gives us a value */
+-    while( ( value & 0xF ) != channel )
+-    {
++       for (volatile uint32_t timeout = 0;
++          (value & 0xF) != channel && timeout < RPI_MAILBOX_TIMEOUT;
++          timeout++) {
+         /* Wait while the mailbox is empty because otherwise there's no value
+            to read! */
+-        while( rpiMailbox0->Status & ARM_MS_EMPTY ) { }
++      if (rpiMailbox0->Status & ARM_MS_EMPTY) {
++         continue;
++      }
+ 
+         /* Extract the value from the Read register of the mailbox. The value
+            is actually in the upper 28 bits */
+@@ -46,7 +56,10 @@ int RPI_Mailbox0Read( mailbox0_channel_t channel )
+     }
+ 
+     /* Return just the value (the upper 28-bits) */
+-    return value >> 4;
++   if ((value & 0xF) != channel) {
++      return -1;
++   }
++   return value >> 4;
+ }
+ 
+ int RPI_Mailbox0Flush( mailbox0_channel_t channel )
+diff --git a/src/toolchain-arm-none-eabi-rpi.cmake b/src/toolchain-arm-none-eabi-rpi.cmake
+index 8740473a905bc269a7002d96190942fa7fce8721..93c2bc1462c2e17c615aa0ac4e570fe0ca3f356f 100644
+--- a/src/toolchain-arm-none-eabi-rpi.cmake
++++ b/src/toolchain-arm-none-eabi-rpi.cmake
+@@ -52,8 +52,10 @@ CMAKE_FORCE_C_COMPILER( ${TC_PATH}${CROSS_COMPILE}gcc GNU )
+ # We must set the OBJCOPY setting into cache so that it's available to the
+ # whole project. Otherwise, this does not get set into the CACHE and therefore
+ # the build doesn't know what the OBJCOPY filepath is
+-set( CMAKE_OBJCOPY      ${TC_PATH}${CROSS_COMPILE}objcopy
+-    CACHE FILEPATH "The toolchain objcopy command " FORCE )
++if( NOT CMAKE_OBJCOPY )
++    set( CMAKE_OBJCOPY      ${TC_PATH}${CROSS_COMPILE}objcopy
++        CACHE FILEPATH "The toolchain objcopy command " )
++endif()
+ 
+ # Set the CMAKE C flags (which should also be used by the assembler!
+ 
+diff --git a/src/toolchain-arm-none-eabi-rpi4.cmake b/src/toolchain-arm-none-eabi-rpi4.cmake
+index 759e17555fe68e16fb6ad5ba28d023e30f0c6502..9b19a1cf9f8415ecd20b4c713cfe8cd9f7a8c4e5 100644
+--- a/src/toolchain-arm-none-eabi-rpi4.cmake
++++ b/src/toolchain-arm-none-eabi-rpi4.cmake
+@@ -52,8 +52,10 @@ CMAKE_FORCE_C_COMPILER( ${TC_PATH}${CROSS_COMPILE}gcc GNU )
+ # We must set the OBJCOPY setting into cache so that it's available to the
+ # whole project. Otherwise, this does not get set into the CACHE and therefore
+ # the build doesn't know what the OBJCOPY filepath is
+-set( CMAKE_OBJCOPY      ${TC_PATH}${CROSS_COMPILE}objcopy
+-    CACHE FILEPATH "The toolchain objcopy command " FORCE )
++if( NOT CMAKE_OBJCOPY )
++    set( CMAKE_OBJCOPY      ${TC_PATH}${CROSS_COMPILE}objcopy
++        CACHE FILEPATH "The toolchain objcopy command " )
++endif()
+ 
+ # Set the CMAKE C flags (which should also be used by the assembler!
+ 
+diff --git a/src/toolchain-arm-none-eabi-rpiA.cmake b/src/toolchain-arm-none-eabi-rpiA.cmake
+index 2c43f2c229ec643b7e85fe7931b182cf2b2c69d0..480f2b634ec0e023f7f9ecb1784395c1c5824da9 100644
+--- a/src/toolchain-arm-none-eabi-rpiA.cmake
++++ b/src/toolchain-arm-none-eabi-rpiA.cmake
+@@ -52,8 +52,10 @@ CMAKE_FORCE_C_COMPILER( ${TC_PATH}${CROSS_COMPILE}gcc GNU )
+ # We must set the OBJCOPY setting into cache so that it's available to the
+ # whole project. Otherwise, this does not get set into the CACHE and therefore
+ # the build doesn't know what the OBJCOPY filepath is
+-set( CMAKE_OBJCOPY      ${TC_PATH}${CROSS_COMPILE}objcopy
+-    CACHE FILEPATH "The toolchain objcopy command " FORCE )
++if( NOT CMAKE_OBJCOPY )
++    set( CMAKE_OBJCOPY      ${TC_PATH}${CROSS_COMPILE}objcopy
++        CACHE FILEPATH "The toolchain objcopy command " )
++endif()
+ 
+ # Set the CMAKE C flags (which should also be used by the assembler!
+ 
+diff --git a/src/toolchain-arm-none-eabi-rpiA4.cmake b/src/toolchain-arm-none-eabi-rpiA4.cmake
+index 2224713c47f690d51449f804b46691e3ecbbbb82..6e4d79624192c6df3aa19cf85dbfdabf15d26e50 100644
+--- a/src/toolchain-arm-none-eabi-rpiA4.cmake
++++ b/src/toolchain-arm-none-eabi-rpiA4.cmake
+@@ -52,8 +52,10 @@ CMAKE_FORCE_C_COMPILER( ${TC_PATH}${CROSS_COMPILE}gcc GNU )
+ # We must set the OBJCOPY setting into cache so that it's available to the
+ # whole project. Otherwise, this does not get set into the CACHE and therefore
+ # the build doesn't know what the OBJCOPY filepath is
+-set( CMAKE_OBJCOPY      ${TC_PATH}${CROSS_COMPILE}objcopy
+-    CACHE FILEPATH "The toolchain objcopy command " FORCE )
++if( NOT CMAKE_OBJCOPY )
++    set( CMAKE_OBJCOPY      ${TC_PATH}${CROSS_COMPILE}objcopy
++        CACHE FILEPATH "The toolchain objcopy command " )
++endif()
+ 
+ # Set the CMAKE C flags (which should also be used by the assembler!
+ 
+diff --git a/src/version.cmake b/src/version.cmake
+new file mode 100644
+index 0000000000000000000000000000000000000000..dec9c44eb9f079bd779853266e4f4a5976c3d757
+--- /dev/null
++++ b/src/version.cmake
+@@ -0,0 +1,40 @@
++execute_process(
++    COMMAND git rev-parse --short HEAD
++    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
++    RESULT_VARIABLE git_result
++    OUTPUT_VARIABLE git_commit
++    OUTPUT_STRIP_TRAILING_WHITESPACE
++)
++
++if(NOT git_result EQUAL 0)
++    set(git_commit "unknown")
++endif()
++
++string(TIMESTAMP version_date "%Y%m%d")
++set(version "${version_date} ${git_commit}")
++
++execute_process(
++    COMMAND git status --untracked-files=no --porcelain
++    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
++    OUTPUT_VARIABLE git_status
++    OUTPUT_STRIP_TRAILING_WHITESPACE
++)
++
++if(git_status)
++    set(version "${version}?")
++endif()
++
++set(content "#define GITVERSION \"${version}\"\n")
++set(write_file TRUE)
++if(EXISTS "${OUTPUT_FILE}")
++    file(READ "${OUTPUT_FILE}" existing_content)
++    if(existing_content STREQUAL content)
++        set(write_file FALSE)
++    endif()
++endif()
++
++if(write_file)
++    file(WRITE "${OUTPUT_FILE}" "${content}")
++endif()
++
++message(STATUS "Generated gitversion.h: ${version}")
+\ No newline at end of file

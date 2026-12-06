@@ -2196,6 +2196,21 @@ static int cpld_get_sync_edge() {
 static void cpld_set_frontend(int value) {
 }
 
+// Diagnostics/profile-filter only: does this raw RGB_RATE_* value (as read
+// from a profile's sampling= line) need more than 6-bit TTL capture?
+static int cpld_rate_exceeds_6bit(int rate_value) {
+    switch (rate_value) {
+        case RGB_RATE_1:
+        case RGB_RATE_1_VSYNC:
+        case RGB_RATE_3:
+        case RGB_RATE_6:
+        case RGB_RATE_4_LEVEL:
+            return 0;
+        default:  // RGB_RATE_9V / RGB_RATE_9LO / RGB_RATE_9HI / RGB_RATE_12 / RGB_RATE_9LO_BLANKED
+            return 1;
+    }
+}
+
 // =============================================================
 //  BBC Driver Specific
 // =============================================================
@@ -2239,7 +2254,8 @@ cpld_t cpld_bbc = {
    .set_value = cpld_set_value,
    .show_cal_summary = cpld_show_cal_summary,
    .show_cal_details = cpld_show_cal_details,
-   .show_cal_raw = cpld_show_cal_raw
+   .show_cal_raw = cpld_show_cal_raw,
+   .rate_exceeds_6bit = cpld_rate_exceeds_6bit
 };
 
 cpld_t cpld_bbcv10v20 = {
@@ -2271,7 +2287,8 @@ cpld_t cpld_bbcv10v20 = {
    .set_value = cpld_set_value,
    .show_cal_summary = cpld_show_cal_summary,
    .show_cal_details = cpld_show_cal_details,
-   .show_cal_raw = cpld_show_cal_raw
+   .show_cal_raw = cpld_show_cal_raw,
+   .rate_exceeds_6bit = cpld_rate_exceeds_6bit
 };
 
 cpld_t cpld_bbcv21v23 = {
@@ -2303,7 +2320,8 @@ cpld_t cpld_bbcv21v23 = {
    .set_value = cpld_set_value,
    .show_cal_summary = cpld_show_cal_summary,
    .show_cal_details = cpld_show_cal_details,
-   .show_cal_raw = cpld_show_cal_raw
+   .show_cal_raw = cpld_show_cal_raw,
+   .rate_exceeds_6bit = cpld_rate_exceeds_6bit
 };
 
 cpld_t cpld_bbcv24 = {
@@ -2335,7 +2353,8 @@ cpld_t cpld_bbcv24 = {
    .set_value = cpld_set_value,
    .show_cal_summary = cpld_show_cal_summary,
    .show_cal_details = cpld_show_cal_details,
-   .show_cal_raw = cpld_show_cal_raw
+   .show_cal_raw = cpld_show_cal_raw,
+   .rate_exceeds_6bit = cpld_rate_exceeds_6bit
 };
 
 cpld_t cpld_bbcv30v62 = {
@@ -2367,7 +2386,8 @@ cpld_t cpld_bbcv30v62 = {
    .set_value = cpld_set_value,
    .show_cal_summary = cpld_show_cal_summary,
    .show_cal_details = cpld_show_cal_details,
-   .show_cal_raw = cpld_show_cal_raw
+   .show_cal_raw = cpld_show_cal_raw,
+   .rate_exceeds_6bit = cpld_rate_exceeds_6bit
 };
 
 
@@ -2393,7 +2413,7 @@ cpld_t cpld_rgb_ttl = {
    .nameBBCprefix = "BBC",
    .nameRGBprefix = "RGB",
    .nameYUVprefix = "YUV",
-   .default_profile = "Commodore/Amiga",
+   .default_profile = "IBM PC Compatible/EGA",
    .init = cpld_init_rgb_ttl,
    .get_version = cpld_get_version,
    .calibrate = cpld_calibrate,
@@ -2413,7 +2433,8 @@ cpld_t cpld_rgb_ttl = {
    .set_value = cpld_set_value,
    .show_cal_summary = cpld_show_cal_summary,
    .show_cal_details = cpld_show_cal_details,
-   .show_cal_raw = cpld_show_cal_raw
+   .show_cal_raw = cpld_show_cal_raw,
+   .rate_exceeds_6bit = cpld_rate_exceeds_6bit
 };
 
 cpld_t cpld_rgb_ttl_24mhz = {
@@ -2445,7 +2466,8 @@ cpld_t cpld_rgb_ttl_24mhz = {
    .set_value = cpld_set_value,
    .show_cal_summary = cpld_show_cal_summary,
    .show_cal_details = cpld_show_cal_details,
-   .show_cal_raw = cpld_show_cal_raw
+   .show_cal_raw = cpld_show_cal_raw,
+   .rate_exceeds_6bit = cpld_rate_exceeds_6bit
 };
 
 // =============================================================
@@ -2501,7 +2523,8 @@ cpld_t cpld_rgb_analog = {
    .set_value = cpld_set_value,
    .show_cal_summary = cpld_show_cal_summary,
    .show_cal_details = cpld_show_cal_details,
-   .show_cal_raw = cpld_show_cal_raw
+   .show_cal_raw = cpld_show_cal_raw,
+   .rate_exceeds_6bit = cpld_rate_exceeds_6bit
 };
 
 cpld_t cpld_rgb_analog_mono = {
@@ -2533,7 +2556,8 @@ cpld_t cpld_rgb_analog_mono = {
    .set_value = cpld_set_value,
    .show_cal_summary = cpld_show_cal_summary,
    .show_cal_details = cpld_show_cal_details,
-   .show_cal_raw = cpld_show_cal_raw
+   .show_cal_raw = cpld_show_cal_raw,
+   .rate_exceeds_6bit = cpld_rate_exceeds_6bit
 };
 
 cpld_t cpld_rgb_analog_24mhz = {
@@ -2565,5 +2589,6 @@ cpld_t cpld_rgb_analog_24mhz = {
    .set_value = cpld_set_value,
    .show_cal_summary = cpld_show_cal_summary,
    .show_cal_details = cpld_show_cal_details,
-   .show_cal_raw = cpld_show_cal_raw
+   .show_cal_raw = cpld_show_cal_raw,
+   .rate_exceeds_6bit = cpld_rate_exceeds_6bit
 };

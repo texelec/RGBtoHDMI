@@ -264,6 +264,12 @@ static int RPI_PropertyProcessInternal( int debug )
 
     result = RPI_Mailbox0Read( MB0_TAGS_ARM_TO_VC );
 
+    if (result < 0) {
+       memset(pt, 0, PROP_BUFFER_SIZE);
+       log_warn("Mailbox property response timed out or failed; clearing stale property contents");
+       return -1;
+    }
+
     if (debug) {
        for(int i = 0; i < (pt[PT_OSIZE] >> 2); i++ )
           log_info( "Response: %3d %8.8X", i, pt[i] );
@@ -317,14 +323,36 @@ rpi_mailbox_property_t* RPI_PropertyGet( rpi_mailbox_tag_t tag)
 {
     static rpi_mailbox_property_t property;
     int* tag_buffer = NULL;
+    int total_words;
+    unsigned int total_bytes;
+    int terminator_found = 0;
 
     property.tag = tag;
+    property.response_ok = 0;
+    property.byte_length = 0;
+    memset(property.data.buffer_8, 0, sizeof(property.data.buffer_8));
+
+    total_bytes = (unsigned int) pt[PT_OSIZE];
+    if (total_bytes < 12 || total_bytes > PROP_BUFFER_SIZE || (total_bytes & 3) != 0) {
+        return NULL;
+    }
+    total_words = (int) (total_bytes >> 2);
 
     /* Get the tag from the buffer. Start at the first tag position  */
     int index = 2;
 
-    while( index < ( pt[PT_OSIZE] >> 2 ) )
+    while( index < total_words )
     {
+        if( index + 2 >= total_words ) {
+            break;
+        }
+
+        /* A zero tag terminates a valid property response. */
+        if (pt[index] == 0) {
+            terminator_found = 1;
+            break;
+        }
+
         /* log_debug( "Test Tag: [%d] %8.8X", index, pt[index] ); */
         if( pt[index] == tag )
         {
@@ -333,15 +361,38 @@ rpi_mailbox_property_t* RPI_PropertyGet( rpi_mailbox_tag_t tag)
         }
 
         /* Progress to the next tag if we haven't yet discovered the tag */
-        index += ( pt[index + 1] >> 2 ) + 3;
+        unsigned int value_size = (unsigned int) pt[index + 1];
+        unsigned int tag_words;
+        if (value_size > PROP_BUFFER_SIZE - 12) {
+            break;
+        }
+        tag_words = (value_size + 3) >> 2;
+        if (tag_words > (unsigned int) (total_words - index - 3)) {
+            break;
+        }
+        index += (int) tag_words + 3;
     }
 
     /* Return NULL of the property tag cannot be found in the buffer */
+    if( tag_buffer == NULL && !terminator_found )
+        return NULL;
     if( tag_buffer == NULL )
         return NULL;
 
     /* Return the required data */
+    unsigned int value_size = (unsigned int) tag_buffer[T_OVALUE_SIZE];
+    if (value_size > PROP_BUFFER_SIZE - 12 ||
+        (unsigned int) (tag_buffer - pt) + 3 + ((value_size + 3) >> 2) > (unsigned int) total_words) {
+        property.byte_length = 0;
+        return &property;
+    }
+    property.response_ok = (tag_buffer[T_ORESPONSE] & 0x80000000) != 0;
     property.byte_length = tag_buffer[T_ORESPONSE] & 0xFFFF;
+    if (!property.response_ok || property.byte_length > (int) value_size || property.byte_length > sizeof(property.data.buffer_8)) {
+        property.byte_length = 0;
+        return &property;
+    }
+
     memcpy( property.data.buffer_8, &tag_buffer[T_OVALUE], property.byte_length );
 
     return &property;

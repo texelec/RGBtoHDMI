@@ -38,6 +38,8 @@ static const char *vsync_names[] = {
    "Force Interlaced"
 };
 
+static int pixelvalve_fallback_active = 0;
+
 static const char *setup_names[] = {
    "Normal",
    "Set Min/Offset",
@@ -1030,22 +1032,44 @@ int get_vaspect() {
     return fvaspect;
 }
 
-int get_hdisplay() {
-    int v_size = (*PIXELVALVE2_VERTB) & 0xFFFF;
+static void get_pixelvalve_display_size(int *h_size, int *v_size) {
+    int raw_h_size;
+    int raw_v_size;
+
+    raw_v_size = (*PIXELVALVE2_VERTB) & 0xFFFF;
 #if defined(RPI4)
-    int h_size = ((*PIXELVALVE2_HORZB) & 0xFFFF) << 1;
-    if (v_size <= 288) {
-        h_size <<= 1;
+    raw_h_size = ((*PIXELVALVE2_HORZB) & 0xFFFF) << 1;
+    if (raw_v_size <= 288) {
+        raw_h_size <<= 1;
     }
-    if (h_size == 0 && v_size == 0) {
+    if (raw_h_size == 0 || raw_v_size == 0) {
 #else
-    int h_size = (*PIXELVALVE2_HORZB) & 0xFFFF;
-    if (h_size == 720 && v_size == 240) {
+    raw_h_size = (*PIXELVALVE2_HORZB) & 0xFFFF;
+    if (raw_h_size == 720 && raw_v_size == 240) {
 #endif
-        log_info("HDMI readback of screen size indicates HDMI not connected (%dx%d) - rebooting", h_size, v_size);
-        delay_in_arm_cycles_cpu_adjust(1000000000);
-        reboot();
+        if (!pixelvalve_fallback_active) {
+            log_warn("HDMI readback unavailable (%dx%d); using 640x480 fallback", raw_h_size, raw_v_size);
+        }
+        pixelvalve_fallback_active = 1;
+        *h_size = 640;
+        *v_size = 480;
+        return;
     }
+
+    pixelvalve_fallback_active = 0;
+    *h_size = raw_h_size;
+    *v_size = raw_v_size;
+}
+
+int geometry_display_fallback_active() {
+    return pixelvalve_fallback_active;
+}
+
+int get_hdisplay() {
+    int h_size;
+    int v_size;
+    get_pixelvalve_display_size(&h_size, &v_size);
+
     //workaround for 640x480 and 800x480 @50Hz using double rate clock so width gets doubled
     if (v_size == 480 && h_size == 1280) {
         h_size = 640;
@@ -1058,7 +1082,9 @@ int get_hdisplay() {
 }
 
 int get_vdisplay() {
-    int v_size = (*PIXELVALVE2_VERTB) & 0xFFFF;
+    int h_size;
+    int v_size;
+    get_pixelvalve_display_size(&h_size, &v_size);
     if (v_size == 2160 && get_hdisplay() == 1920){
         v_size = 1080;
     } else if (v_size <= 288) {
@@ -1070,7 +1096,9 @@ int get_vdisplay() {
 }
 
 int get_true_vdisplay() {
-    int v_size = (*PIXELVALVE2_VERTB) & 0xFFFF;
+    int h_size;
+    int v_size;
+    get_pixelvalve_display_size(&h_size, &v_size);
     if (v_size == 540 && get_hdisplay() == 1920){
         v_size <<= 1;
     }

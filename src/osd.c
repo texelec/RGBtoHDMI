@@ -510,6 +510,7 @@ static param_t features[] = {
    {            F_OPTIMISE,  "Optimise Profile",          "optimise", 0,                 1, 1, 1 },
    {          F_LIVE_DEBUG,        "Debug Info",        "debug_info", 0,                 1, 1, 1 },
    {          F_DEBUG_MENU,  "Audio Debug Menu",   "debug_info_menu", 0,                 1, 1, 1 },
+   {      F_PROFILE_FILTER, "Profile List (6-bit only)", "profile_filter", 0,             1, 1, 1 },
 
 
    {            F_FRONTEND,         "Interface",         "interface", 0,    NUM_FRONTENDS - 1, 1, 0 },
@@ -579,6 +580,7 @@ typedef struct {
 
 static void info_source_summary(int line);
 static void info_system_summary(int line);
+static const char *monitor_audio_capability_name(int capability);
 static void info_help_quickstart(int line);
 static void info_help_buttons(int line);
 static void info_help_calibration(int line);
@@ -603,6 +605,7 @@ static void audio_wav(int line);
 static void audio_all_wavs(int line);
 
 static void info_test_50hz(int line);
+static int audio_output_available();
 static void rebuild_geometry_menu(menu_t *menu);
 static void rebuild_sampling_menu(menu_t *menu);
 static void rebuild_update_cpld_menu(menu_t *menu);
@@ -813,6 +816,7 @@ static param_menu_item_t genlock_adjust_ref  = { I_FEATURE, &features[F_GENLOCK_
 static param_menu_item_t nbuffers_ref        = { I_FEATURE, &features[F_NUM_BUFFERS]       };
 #endif
 static param_menu_item_t autoswitch_ref      = { I_FEATURE, &features[F_AUTO_SWITCH]     };
+static param_menu_item_t profile_filter_ref   = { I_FEATURE, &features[F_PROFILE_FILTER]  };
 static param_menu_item_t return_ref          = { I_FEATURE, &features[F_RETURN_POSITION]         };
 static param_menu_item_t debug_ref           = { I_FEATURE, &features[F_DEBUG]          };
 static param_menu_item_t direction_ref       = { I_FEATURE, &features[F_BUTTON_REVERSE]      };
@@ -994,6 +998,7 @@ static menu_t settings_menu = {
       (base_menu_item_t *) &hdmi_auto_ref,
       (base_menu_item_t *) &hdmi_ref,
       (base_menu_item_t *) &hdmi_standby_ref,
+      (base_menu_item_t *) &profile_filter_ref,
       (base_menu_item_t *) &return_ref,
       (base_menu_item_t *) &oclock_cpu_ref,
       (base_menu_item_t *) &oclock_core_ref,
@@ -1211,7 +1216,9 @@ static uint32_t double_size_map8_16bpp[0x1000 * 8];
 static uint32_t normal_size_map8_16bpp[0x1000 * 4];
 
 // Temporary buffer for assembling OSD lines
-static char message[MAX_STRING_SIZE];
+// Sized beyond MAX_STRING_SIZE so prefixed messages (e.g. "Audio: %s" with
+// get_audio_hardware_string()'s own MAX_STRING_SIZE buffer) can never truncate.
+static char message[MAX_STRING_SIZE + 32];
 
 // Temporary filename for assembling OSD lines
 static char filename[MAX_STRING_SIZE * 10];
@@ -1714,6 +1721,9 @@ void set_feature(int num, int value) {
       break;
 
    case F_AUDIO_CAP:
+        if (value != 0 && !audio_output_available()) {
+           value = 0;
+        }
       set_parameter(num, value);
       if (get_system_stable()) {
           set_feature(F_OVERCLOCK_CORE, get_feature(F_OVERCLOCK_CORE));
@@ -1958,10 +1968,10 @@ char* get_audio_hardware_string() {
 
 void osd_display_interface(int line) {
     gpioreg = (volatile uint32_t *)(_get_peripheral_base() + 0x101000UL);
-    char osdline[256];
+    char osdline[256 + 32];
     sprintf(osdline, "Interface: %s", get_interface_name());
     osd_set(line++, 0, osdline);
-    sprintf(osdline, "Audio: %s", get_audio_hardware_string());
+   snprintf(osdline, sizeof(osdline), "Audio: %s", get_audio_hardware_string());
     osd_set(line++, 0, osdline);
     sprintf(osdline, "Scaling: %s", scaling_names[get_parameter(F_SCALING)]);
     osd_set(line++, 0, osdline);
@@ -2022,7 +2032,12 @@ static void info_system_summary(int line) {
    osd_set(line++, 0, message);
    sprintf(message, "      Interface: %s", get_interface_name());
    osd_set(line++, 0, message);
-   sprintf(message, "          Audio: %s", get_audio_hardware_string());
+   snprintf(message, sizeof(message), "          Audio: %s", get_audio_hardware_string());
+   osd_set(line++, 0, message);
+   snprintf(message, sizeof(message), "  Monitor Audio: %s%s%s",
+            monitor_audio_capability_name(get_monitor_audio_capability()),
+            get_monitor_audio_formats()[0] ? " - " : "",
+            get_monitor_audio_formats());
    osd_set(line++, 0, message);
 
    switch (_get_hardware_id()) {
@@ -2378,6 +2393,7 @@ unsigned int ptr = 0;
 }
 
 static void info_save_log(int line) {
+   log_info("TEST: saving runtime Log.txt and EDID.bin");
    log_save("/Log.txt");
    file_save_bin("/EDID.bin", EDID_buf, EDID_bufptr);
    osd_set(line++, 0, "Log.txt and EDID.bin saved to SD card");
@@ -2389,6 +2405,7 @@ static int old_50hz_state = 0;
 int current_50hz_state = get_50hz_state();
 int apparent_width = get_hdisplay();
 int apparent_height = get_vdisplay();
+   log_info("TEST: 50Hz monitor test entered: resolution=%dx%d genlock=%d", apparent_width, apparent_height, get_parameter(F_GENLOCK_MODE));
    if (old_50hz_state == 1 && current_50hz_state == 0) {
       current_50hz_state = 1;
    }
@@ -2398,6 +2415,7 @@ int apparent_height = get_vdisplay();
    if (get_parameter(F_GENLOCK_MODE) == HDMI_EXACT) {
        switch(current_50hz_state) {
           case 0:
+            log_info("TEST: 50Hz monitor test result=already_enabled");
                osd_set(line++, 0, "50Hz support is already enabled");
                osd_set(line++, 0, "");
                osd_set(line++, 0, "If menu text is unstable, change the");
@@ -2406,6 +2424,7 @@ int apparent_height = get_vdisplay();
                break;
           case 1:
                set_force_genlock_range(GENLOCK_RANGE_FORCE_LOW);
+            log_info("TEST: 50Hz monitor test result=enabled_until_reset");
                set_status_message(" ");
                osd_set(line++, 0, "50Hz support enabled until reset");
                osd_set(line++, 0, "");
@@ -2414,10 +2433,12 @@ int apparent_height = get_vdisplay();
                osd_set(line++, 0, "to permanently enable 50Hz support.");
                break;
           default:
+            log_warn("TEST: 50Hz monitor test result=source_not_50Hz");
                osd_set(line++, 0, "Unable to test: Source is not 50hz");
                break;
        }
    } else {
+      log_warn("TEST: 50Hz monitor test blocked: genlock_disabled");
         osd_set(line++, 0, "Unable to test: Genlock disabled");
    }
    osd_set(line++, 0, "");
@@ -2485,6 +2506,15 @@ static int audio_msg1(int line){
    return line;
 }
 
+static int audio_output_available() {
+   int capability = get_monitor_audio_capability();
+   if (capability == MONITOR_AUDIO_DVI || capability == MONITOR_AUDIO_NOT_ADVERTISED) {
+      set_status_message(capability == MONITOR_AUDIO_DVI ? "Audio unavailable: DVI output" : "Audio unavailable: monitor did not advertise it");
+      return 0;
+   }
+   return 1;
+}
+
 static int audio_msg2(int line){
    line++;
    osd_set(line++, 0, "You can add your own .wav files to /WAVs:");
@@ -2504,20 +2534,36 @@ static void stop_playing_audio(int line) {
 }
 
 static void audio_tone(int line) {
-   set_parameter(F_AUDIO_CAP, 0);
+   log_info("TEST: audio tone entered: monitor_audio_capability=%d", get_monitor_audio_capability());
+   if (!audio_output_available()) {
+      log_warn("TEST: audio tone blocked by monitor capability");
+      log_save("/Log.txt");
+      osd_set(line++, 0, "Audio output unavailable for this monitor");
+      return;
+   }
    start_tone();
+   log_info("TEST: audio tone started");
+   log_save("/Log.txt");
    line = audio_msg1(line);
    osd_set(line++, 0, "Playing test tone...");
    line = audio_msg2(line);
 }
 
 static void audio_wav(int line) {
-   set_parameter(F_AUDIO_CAP, 0);
+   log_info("TEST: WAV entered: monitor_audio_capability=%d wav=%d", get_monitor_audio_capability(), get_parameter(F_WAVS));
+   if (!audio_output_available()) {
+      log_warn("TEST: WAV blocked by monitor capability");
+      log_save("/Log.txt");
+      osd_set(line++, 0, "Audio output unavailable for this monitor");
+      return;
+   }
    char path[MAX_STRING_SIZE];
    char temp_buffer[MAX_STRING_SIZE * 4];
    char *prop;
    osd_set_clear(line - 1, 0, "Please wait, loading WAV file...");
    start_audio(wav_names[get_parameter(F_WAVS)]);
+   log_info("TEST: WAV started: %s", wav_names[get_parameter(F_WAVS)]);
+   log_save("/Log.txt");
    sprintf(path, "Playing: %s", wav_names[get_parameter(F_WAVS)]);
    line = audio_msg1(line);
    osd_set(line++, 0, clean_underscore(path));
@@ -2534,11 +2580,19 @@ static void audio_wav(int line) {
 }
 
 static void audio_all_wavs(int line) {
-   set_parameter(F_AUDIO_CAP, 0);
+   log_info("TEST: all WAVs entered: monitor_audio_capability=%d count=%d", get_monitor_audio_capability(), features[F_WAVS].max + 1);
+   if (!audio_output_available()) {
+      log_warn("TEST: all WAVs blocked by monitor capability");
+      log_save("/Log.txt");
+      osd_set(line++, 0, "Audio output unavailable for this monitor");
+      return;
+   }
    char msg[MAX_STRING_SIZE];
    sprintf(msg, "Please wait, loading %d WAV files...", features[F_WAVS].max + 1);
    osd_set_clear(line - 1, 0, msg);
    start_all_audio(wav_names, features[F_WAVS].max + 1);
+   log_info("TEST: all WAVs started: count=%d", features[F_WAVS].max + 1);
+   log_save("/Log.txt");
    sprintf(msg, "Playing %d WAVs", features[F_WAVS].max + 1);
    line = audio_msg1(line);
    osd_set(line++, 0, msg);
@@ -6031,7 +6085,9 @@ void osd_update_palette(int hardware_direct) {
             } else {
                 RPI_PropertyInit();
                 RPI_PropertyAddTag(TAG_SET_PALETTE, num_colours, current_palette_data);
-                RPI_PropertyProcess();
+               if (RPI_PropertyProcess() < 0) {
+                  log_warn("Palette property request failed or timed out; using direct palette update");
+               }
                 wait_for_fake_pi_fieldsync();  // wait until palette change completed as capture code running on VPU0 will stop the update
                 write_palette(current_palette_data);  //do direct hardware anyway as mailbox call sometimes fails but is preferable as it is done during VBI
             }
@@ -6474,7 +6530,9 @@ void osd_set_noupdate(int line, int attr, char *text) {
    }
    attributes[line] = attr;
    memset(buffer + line * LINELEN, 0, LINELEN);
-   strncpy(buffer + line * LINELEN, text, LINELEN);
+   // snprintf always null-terminates within LINELEN bytes (unlike strncpy,
+   // which GCC flags here since a too-long text would leave no terminator).
+   snprintf(buffer + line * LINELEN, LINELEN, "%s", text);
 }
 
 void osd_set(int line, int attr, char *text) {
@@ -7604,6 +7662,336 @@ int get_existing_frontend(int frontend) {
     return all_frontends[frontend];
 }
 
+#ifndef ENABLE_MONITOR_FAULT_TEST
+#define ENABLE_MONITOR_FAULT_TEST 0
+#endif
+
+static const char *audio_format_code_name(int code) {
+   switch (code) {
+      case 1:  return "LPCM";
+      case 2:  return "AC-3";
+      case 3:  return "MPEG1";
+      case 4:  return "MP3";
+      case 5:  return "MPEG2";
+      case 6:  return "AAC";
+      case 7:  return "DTS";
+      case 8:  return "ATRAC";
+      case 9:  return "OneBit";
+      case 10: return "DolbyD+";
+      case 11: return "DTS-HD";
+      case 12: return "MAT";
+      case 13: return "DST";
+      case 14: return "WMA-Pro";
+      default: return "Fmt?";
+   }
+}
+
+// Appends a short human-readable summary of one CEA-861 Short Audio Descriptor
+// (3 bytes: format/channels, sample rates, bit depths or max bitrate) for OSD/log
+// diagnostics only; does not affect the real audio hardware/transport path.
+static void append_audio_format_summary(char *out, size_t out_size, const unsigned char *sad) {
+   if (!out || out_size == 0) {
+      return;
+   }
+   int format_code = (sad[0] >> 3) & 0x0f;
+   int max_channels = (sad[0] & 0x07) + 1;
+   int rates = sad[1] & 0x7f;
+   char rate_buf[32] = "";
+   if (rates & 0x01) strcat(rate_buf, "32/");
+   if (rates & 0x02) strcat(rate_buf, "44.1/");
+   if (rates & 0x04) strcat(rate_buf, "48/");
+   if (rates & 0x08) strcat(rate_buf, "88.2/");
+   if (rates & 0x10) strcat(rate_buf, "96/");
+   if (rates & 0x20) strcat(rate_buf, "176.4/");
+   if (rates & 0x40) strcat(rate_buf, "192/");
+   size_t rate_len = strlen(rate_buf);
+   if (rate_len > 0 && rate_buf[rate_len - 1] == '/') {
+      rate_buf[rate_len - 1] = '\0';
+   }
+   size_t used = strlen(out);
+   int n = snprintf(out + used, out_size - used, "%s%s %dch %skHz",
+                     used ? " " : "", audio_format_code_name(format_code), max_channels, rate_buf);
+   if (n < 0 || (size_t)n >= out_size - used) {
+      return;
+   }
+   if (format_code == 1) {
+      int depths = sad[2] & 0x07;
+      used = strlen(out);
+      snprintf(out + used, out_size - used, " %s%s%sbit",
+               (depths & 0x01) ? "16/" : "", (depths & 0x02) ? "20/" : "", (depths & 0x04) ? "24" : "");
+   }
+}
+
+static int parse_cta_audio_data_blocks(const unsigned char *cta, int *audio_advertised, char *format_summary, size_t format_summary_size) {
+   int data_end = cta[2];
+   int data_ptr = 4;
+   int basic_audio = (cta[3] & 0x40) != 0;
+   int audio_data_block_valid = 0;
+
+   if (cta[0] != 0x02 || cta[1] < 3 || data_end < 4 || data_end > 127) {
+      return 0;
+   }
+
+   if (format_summary && format_summary_size > 0) {
+      format_summary[0] = '\0';
+   }
+
+   while (data_ptr < data_end) {
+      int data_length = cta[data_ptr] & 0x1f;
+      int data_next = data_ptr + data_length + 1;
+
+      if (data_next > data_end) {
+         return 0;
+      }
+
+      if ((cta[data_ptr] >> 5) == 1) {
+         if (data_length < 3 || (data_length % 3) != 0) {
+            return 0;
+         }
+         audio_data_block_valid = 1;
+         if (format_summary) {
+            for (int sad_ptr = data_ptr + 1; sad_ptr + 2 < data_next; sad_ptr += 3) {
+               append_audio_format_summary(format_summary, format_summary_size, cta + sad_ptr);
+            }
+         }
+      }
+      data_ptr = data_next;
+   }
+
+   *audio_advertised = basic_audio && audio_data_block_valid;
+   return 1;
+}
+
+static const char *monitor_audio_capability_name(int capability) {
+   switch (capability) {
+      case MONITOR_AUDIO_DVI:
+         return "DVI";
+      case MONITOR_AUDIO_NOT_ADVERTISED:
+         return "NOT_ADVERTISED";
+      case MONITOR_AUDIO_CAPABLE:
+         return "CAPABLE";
+      default:
+         return "UNKNOWN";
+   }
+}
+
+int osd_recheck_monitor(void) {
+   static unsigned int last_check = 0;
+   unsigned int now = _get_cycle_counter();
+   unsigned int interval = (unsigned int) get_cpuspeed() * 1000000U;
+   rpi_mailbox_property_t *buf;
+   int valid_edid = 1;
+   int audio_advertised = 0;
+   int cta_extension = 0;
+   int extensionblocks;
+   int old_capability;
+   int new_capability;
+
+   if (get_monitor_audio_capability() != MONITOR_AUDIO_UNKNOWN && !geometry_display_fallback_active()) {
+      return 0;
+   }
+   if (now - last_check < interval) {
+      return 0;
+   }
+   last_check = now;
+   log_info("MONITOR_RECHECK: started (capability=%d, fallback=%d)", get_monitor_audio_capability(), geometry_display_fallback_active());
+
+#ifndef USE_ARM_CAPTURE
+   terminate_vc_0();
+#endif
+   RPI_PropertyInit();
+   RPI_PropertyAddTag(TAG_GET_EDID_BLOCK, 0);
+   int property_result = RPI_PropertyProcess();
+   buf = RPI_PropertyGet(TAG_GET_EDID_BLOCK);
+   if (property_result < 0 || !buf || !buf->response_ok || buf->byte_length < 128) {
+      log_warn("MONITOR_RECHECK: base EDID unavailable (result=%d)", property_result);
+#ifndef USE_ARM_CAPTURE
+      start_vc_0();
+#endif
+      return 0;
+   }
+
+   int checksum = 0;
+   for (int i = 0; i < 128; i++) {
+      checksum += buf->data.buffer_8[8 + i];
+   }
+   if ((checksum & 0xff) != 0) {
+      log_warn("MONITOR_RECHECK: base EDID checksum failed (%02X)", checksum & 0xff);
+      valid_edid = 0;
+   }
+
+   extensionblocks = buf->data.buffer_8[8 + 126];
+   if (extensionblocks >= 8) {
+      log_warn("MONITOR_RECHECK: EDID extension count %d exceeds supported limit", extensionblocks);
+      valid_edid = 0;
+   }
+
+   for (int blocknum = 1; valid_edid && blocknum <= extensionblocks; blocknum++) {
+      RPI_PropertyInit();
+      RPI_PropertyAddTag(TAG_GET_EDID_BLOCK, blocknum);
+      property_result = RPI_PropertyProcess();
+      buf = RPI_PropertyGet(TAG_GET_EDID_BLOCK);
+      if (property_result < 0 || !buf || !buf->response_ok || buf->byte_length < 128) {
+         valid_edid = 0;
+         break;
+      }
+      checksum = 0;
+      for (int i = 0; i < 128; i++) {
+         checksum += buf->data.buffer_8[8 + i];
+      }
+      if ((checksum & 0xff) != 0) {
+         valid_edid = 0;
+         break;
+      }
+      if (buf->data.buffer_8[8] == 0x02 && buf->data.buffer_8[9] >= 3) {
+         cta_extension = 1;
+         char formats[128];
+         if (!parse_cta_audio_data_blocks(buf->data.buffer_8 + 8, &audio_advertised, formats, sizeof(formats))) {
+            valid_edid = 0;
+            break;
+         }
+         if (audio_advertised) {
+            set_monitor_audio_formats(formats);
+         }
+      }
+   }
+
+#ifndef USE_ARM_CAPTURE
+   start_vc_0();
+#endif
+
+   if (!valid_edid) {
+      log_warn("MONITOR_RECHECK: EDID remains unavailable or invalid");
+      return 0;
+   }
+
+   set_hdmi(cta_extension ? 1 : 0, 0);
+   old_capability = get_monitor_audio_capability();
+   if (!cta_extension) {
+      new_capability = MONITOR_AUDIO_DVI;
+      set_monitor_audio_formats("");
+   } else if (audio_advertised) {
+      new_capability = MONITOR_AUDIO_CAPABLE;
+   } else {
+      new_capability = MONITOR_AUDIO_NOT_ADVERTISED;
+      set_monitor_audio_formats("");
+   }
+   set_monitor_audio_capability(new_capability);
+   log_info("MONITOR_RECHECK: EDID valid, capability %d (%s) formats=%s", new_capability, monitor_audio_capability_name(new_capability), get_monitor_audio_formats());
+   if (old_capability != new_capability || geometry_display_fallback_active()) {
+      set_status_message("Monitor detected; restoring display mode");
+      force_reinit();
+      log_info("MONITOR_RECHECK: requesting framebuffer and genlock reinitialization");
+      log_save("/Log.txt");
+   }
+   return 1;
+}
+
+#if ENABLE_MONITOR_FAULT_TEST
+static void log_monitor_fault_test_cases(void) {
+    const unsigned char empty_block[128] = { 0 };
+    const unsigned char all_ff_block[128] = { [0 ... 127] = 0xFF };
+    unsigned char broken_cea[128];
+    unsigned char good_cea[128];
+   int audio_advertised;
+   int parser_valid;
+
+    memset(broken_cea, 0, sizeof(broken_cea));
+    memset(good_cea, 0, sizeof(good_cea));
+
+    broken_cea[0] = 0x02;
+    broken_cea[1] = 0x03;
+    broken_cea[2] = 0x10;
+    broken_cea[3] = 0x40;
+    broken_cea[4] = 0x00;
+    broken_cea[5] = 0x00;
+    broken_cea[6] = 0x00;
+    broken_cea[7] = 0x00;
+    broken_cea[8] = 0x00;
+    broken_cea[9] = 0x00;
+    broken_cea[10] = 0x00;
+    broken_cea[11] = 0x00;
+    broken_cea[12] = 0x00;
+    broken_cea[13] = 0x00;
+    broken_cea[14] = 0x00;
+    broken_cea[15] = 0x00;
+    broken_cea[16] = 0x00;
+    broken_cea[17] = 0x00;
+    broken_cea[18] = 0x00;
+    broken_cea[19] = 0x00;
+
+    good_cea[0] = 0x02;
+    good_cea[1] = 0x03;
+    good_cea[2] = 0x06;
+    good_cea[3] = 0x40;
+    good_cea[4] = 0x01;
+    good_cea[5] = 0x00;
+    good_cea[6] = 0x00;
+    good_cea[7] = 0x00;
+    good_cea[8] = 0x00;
+    good_cea[9] = 0x00;
+    good_cea[10] = 0x00;
+    good_cea[11] = 0x00;
+    good_cea[12] = 0x00;
+    good_cea[13] = 0x00;
+    good_cea[14] = 0x00;
+    good_cea[15] = 0x00;
+    good_cea[16] = 0x00;
+    good_cea[17] = 0x00;
+    good_cea[18] = 0x00;
+    good_cea[19] = 0x00;
+
+    int base_sum = 0;
+    for (int i = 0; i < 128; i++) {
+        base_sum += empty_block[i];
+    }
+    log_info("MONITOR_FAULT_TEST: empty EDID block checksum=%d -> valid=%d", base_sum & 0xff, (base_sum & 0xff) == 0);
+
+    base_sum = 0;
+    for (int i = 0; i < 128; i++) {
+        base_sum += all_ff_block[i];
+    }
+    log_info("MONITOR_FAULT_TEST: all-0xFF EDID block checksum=%d -> valid=%d", base_sum & 0xff, (base_sum & 0xff) == 0);
+
+    int broken_sum = 0;
+    for (int i = 0; i < 128; i++) {
+        broken_sum += broken_cea[i];
+    }
+    log_info("MONITOR_FAULT_TEST: broken CTA extension checksum=%d -> valid=%d ext_header=%02X %02X %02X %02X",
+        broken_sum & 0xff,
+        (broken_sum & 0xff) == 0,
+        broken_cea[0], broken_cea[1], broken_cea[2], broken_cea[3]);
+
+    int good_sum = 0;
+    for (int i = 0; i < 128; i++) {
+        good_sum += good_cea[i];
+    }
+    log_info("MONITOR_FAULT_TEST: synthetic CTA extension checksum=%d -> valid=%d ext_header=%02X %02X %02X %02X",
+        good_sum & 0xff,
+        (good_sum & 0xff) == 0,
+        good_cea[0], good_cea[1], good_cea[2], good_cea[3]);
+
+   broken_cea[4] = 0x1f;
+   audio_advertised = 0;
+   parser_valid = parse_cta_audio_data_blocks(broken_cea, &audio_advertised, NULL, 0);
+   log_info("MONITOR_FAULT_TEST: truncated CTA data block -> parser_valid=%d audio=%d",
+      parser_valid, audio_advertised);
+
+   broken_cea[2] = 8;
+   audio_advertised = 0;
+   parser_valid = parse_cta_audio_data_blocks(broken_cea, &audio_advertised, NULL, 0);
+   log_info("MONITOR_FAULT_TEST: oversized CTA data block -> parser_valid=%d audio=%d",
+      parser_valid, audio_advertised);
+
+   audio_advertised = 0;
+   parser_valid = parse_cta_audio_data_blocks(good_cea, &audio_advertised, NULL, 0);
+   log_info("MONITOR_FAULT_TEST: valid CTA header with no data blocks -> parser_valid=%d audio=%d",
+      parser_valid, audio_advertised);
+
+    log_info("MONITOR_FAULT_TEST: scenarios are synthetic and do not override the real monitor path");
+}
+#endif
+
 void osd_init() {
    const char *prop = NULL;
    // Precalculate character->screen mapping table
@@ -7889,9 +8277,6 @@ void osd_init() {
    scan_rnames(wav_names, "/WAVs", ".wav", 4, &wcount, 0);
    if (wcount !=0) {
       features[F_WAVS].max = wcount - 1;
-      for (int i = 0; i < wcount; i++) {
-         log_info("FOUND WAV: %i, %s", i, wav_names[i]);
-      }
    }
 
    // default resolution entry of not found
@@ -7906,19 +8291,20 @@ void osd_init() {
    }
    if (rcount !=0) {
       features[F_RESOLUTION].max = rcount - 1;
-      for (int i = 0; i < rcount; i++) {
-         log_info("FOUND RESOLUTION: %i, %s", i, resolution_names[i]);
-      }
    }
 
    int Vrefresh_lo = 60;
+
+#if ENABLE_MONITOR_FAULT_TEST
+   log_monitor_fault_test_cases();
+#endif
 
    rpi_mailbox_property_t *buf;
    int table_offset = 8;
    int blocknum = 0;
    RPI_PropertyInit();
    RPI_PropertyAddTag(TAG_GET_EDID_BLOCK, blocknum);
-   RPI_PropertyProcess();
+   int property_result = RPI_PropertyProcess();
    buf = RPI_PropertyGet(TAG_GET_EDID_BLOCK);
    int year = 1990;
    int product_code = 0;
@@ -7928,9 +8314,19 @@ void osd_init() {
    int detectedwidth = 0;
    int detectedheight = 0;
    int EIA_CEA_861_extension = 0;
+   int audio_advertised = 0;
+   int valid_edid = 1;
    char EDID_name[MAX_STRING_SIZE] = "";
 
-   if (buf) {
+   if (property_result >= 0 && buf && buf->response_ok && buf->byte_length >= 128) {
+         int block_checksum = 0;
+         for (int i = 0; i < 128; i++) {
+            block_checksum += buf->data.buffer_8[table_offset + i];
+         }
+         if ((block_checksum & 0xff) != 0) {
+            log_warn("EDID base block checksum failed");
+            valid_edid = 0;
+         }
        //for(int a=2;a<34;a++){
        //    log_info("table %d, %08X", (a-2) *4, buf->data.buffer_32[a]);
        //}
@@ -7975,16 +8371,24 @@ void osd_init() {
 
        year = year + buf->data.buffer_8[table_offset + 17];
 
-       int extensionblocks = buf->data.buffer_8[table_offset + 126];
+      int extensionblocks = buf->data.buffer_8[table_offset + 126];
 
        if (extensionblocks > 0 && extensionblocks < 8) {
            for (blocknum = 1; blocknum <= extensionblocks; blocknum++) {
                log_info("Reading EDID extension block #%d", blocknum);
                RPI_PropertyInit();
                RPI_PropertyAddTag(TAG_GET_EDID_BLOCK, blocknum);
-               RPI_PropertyProcess();
+               property_result = RPI_PropertyProcess();
                buf = RPI_PropertyGet(TAG_GET_EDID_BLOCK);
-               if (buf) {
+               if (property_result >= 0 && buf && buf->response_ok && buf->byte_length >= 128) {
+                     int block_checksum = 0;
+                     for (int i = 0; i < 128; i++) {
+                        block_checksum += buf->data.buffer_8[table_offset + i];
+                     }
+                     if ((block_checksum & 0xff) != 0) {
+                        log_warn("EDID extension block %d checksum failed", blocknum);
+                        valid_edid = 0;
+                     }
                     memcpy(EDID_buf + EDID_bufptr, buf->data.buffer_8 + table_offset, 128);
                     EDID_bufptr += 128;
                    //for(int a=2;a<34;a++){
@@ -7994,7 +8398,16 @@ void osd_init() {
                    int ptr = 4;
                    if (buf->data.buffer_8[table_offset] == 0x02 && buf->data.buffer_8[table_offset + 1] == 0x03) { //is it EIA/CEA-861 extension block version 3 (HDMI V1 or later)
                        EIA_CEA_861_extension = 1;
-                       if (endptr != (table_offset + 4)) {  // extension with data blocks
+                        unsigned char *cta = buf->data.buffer_8 + table_offset;
+                        char formats[128];
+                        if (!parse_cta_audio_data_blocks(cta, &audio_advertised, formats, sizeof(formats))) {
+                           log_warn("EDID extension block %d has malformed CTA data blocks", blocknum);
+                           valid_edid = 0;
+                        } else if (audio_advertised) {
+                           set_monitor_audio_formats(formats);
+                           log_info("Monitor advertised audio formats: %s", formats);
+                        }
+                        if (endptr != (table_offset + 4)) {  // extension with data blocks
                            do {
                                //log_info("hdr %x %x", buf->data.buffer_8[table_offset + ptr] & 0xe0,buf->data.buffer_8[table_offset +ptr] & 0x1f);
                                int ptrlen = (buf->data.buffer_8[table_offset + ptr] & 0x1f) + ptr + 1;
@@ -8017,10 +8430,21 @@ void osd_init() {
                            } while (ptr < endptr);
                        }
                    }
-                }
+                } else if (extensionblocks >= 8) {
+                   log_warn("EDID declares %d extension blocks; supported retrieval limit exceeded", extensionblocks);
+                   valid_edid = 0;
+                   set_status_message("Monitor ID incomplete: set monitor settings manually");
+               } else {
+                  log_warn("EDID extension block %d unavailable", blocknum);
+                  valid_edid = 0;
+               }
            }
        }
-   }
+      } else {
+         log_warn("EDID base block unavailable");
+         valid_edid = 0;
+         set_status_message("Monitor ID unavailable: check cable or set manually");
+      }
 
    char auto_workaround_path[MAX_STRING_SIZE];
    int force_50hz = 0;
@@ -8049,14 +8473,14 @@ void osd_init() {
    log_info("EDID checksum = %X", checksum);
 
    if ((checksum % 0x100) != 0) {
-       log_info("***EDID checksum FAIL! ...rebooting");
-       delay_in_arm_cycles_cpu_adjust(200000000);
-       reboot();
+         log_warn("EDID checksum failed; using monitor fallback");
+         valid_edid = 0;
+         set_status_message("Monitor ID unavailable: check cable or set manually");
+         log_save("/Log.txt");
     }
 
    log_info("Monitor Name = %s, manufacturer ID = %s, product code = 0x%04X, year = %d", EDID_name, manufacturer_id, product_code, year);
 
-   int valid_edid = 1;
    if (strcmp(EDID_name, "MZ0404") == 0) {
        log_info("***EDID name matches MZ0404 embedder ...ignoring declared resolution");
        valid_edid = 0;
@@ -8332,7 +8756,7 @@ void osd_init() {
        }
    }
 
-   if (hdmi_auto != HDMI_AUTO_OFF) {                   // auto dvi / hdmi
+   if (hdmi_auto != HDMI_AUTO_OFF && valid_edid) {     // auto dvi / hdmi; only trust this EDID read, not a monitor-absent fallback
       if (EIA_CEA_861_extension == 0 && hdmi_mode != 0) {
           log_info("Setting HDMI mode to 0");
           set_hdmi(0, 1);
@@ -8340,7 +8764,25 @@ void osd_init() {
           log_info("Setting HDMI mode to 1");
           set_hdmi(1, 1);
       }
+   } else if (hdmi_auto != HDMI_AUTO_OFF) {
+      log_info("EDID invalid; keeping saved HDMI mode %d instead of auto-switching", hdmi_mode);
    }
+
+      if (!valid_edid) {
+         set_monitor_audio_capability(MONITOR_AUDIO_UNKNOWN);
+      } else if (get_parameter(F_HDMI_MODE) == 0) {
+         set_monitor_audio_capability(MONITOR_AUDIO_DVI);
+         set_monitor_audio_formats("");
+      } else if (audio_advertised) {
+         set_monitor_audio_capability(MONITOR_AUDIO_CAPABLE);
+      } else {
+         set_monitor_audio_capability(MONITOR_AUDIO_NOT_ADVERTISED);
+         set_monitor_audio_formats("");
+      }
+      log_info("Monitor audio capability = %d (%s, valid_edid=%d, audio_advertised=%d, hdmi_mode=%d) formats=%s",
+         get_monitor_audio_capability(),
+         monitor_audio_capability_name(get_monitor_audio_capability()),
+         valid_edid, audio_advertised, get_parameter(F_HDMI_MODE), get_monitor_audio_formats());
 
    char name[100];
    char cpld_path[100] = "/Profiles/";
@@ -8471,6 +8913,7 @@ void osd_init() {
 
    }
    set_menu_table();
+   log_save("/Log.txt");
 }
 
 void live_debug_info() {

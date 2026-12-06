@@ -1,6 +1,6 @@
 (export (version D)
   (design
-    (source C:\Github\RGBtoHDMI\kicad_TTL_buffer\V1\buffer.sch)
+    (source buffer.sch)
     (date "28/02/2020 22:23:35")
     (tool "Eeschema (5.1.4)-1")
     (sheet (number 1) (name /) (tstamps /)
@@ -313,13 +313,13 @@
         (pin (num 2) (name B) (type passive)))))
   (libraries
     (library (logical 74xx)
-      (uri "C:\\Program Files\\KiCad\\share\\kicad\\library/74xx.lib"))
+      (uri "74xx.lib"))
     (library (logical Connector_Generic)
-      (uri "C:\\Program Files\\KiCad\\share\\kicad\\library/Connector_Generic.lib"))
+      (uri "Connector_Generic.lib"))
     (library (logical Device)
-      (uri "C:\\Program Files\\KiCad\\share\\kicad\\library/Device.lib"))
+      (uri "Device.lib"))
     (library (logical Jumper)
-      (uri "C:\\Program Files\\KiCad\\share\\kicad\\library/Jumper.lib")))
+      (uri "Jumper.lib")))
   (nets
     (net (code 1) (name /GND)
       (node (ref U1) (pin 7))

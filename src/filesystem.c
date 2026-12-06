@@ -13,8 +13,12 @@
 #include "defs.h"
 #include "cache.h"
 #include "audio/hdmiaudio.h"
+#include "cpld.h"
+#include "info.h"
 
 #define WAV_DATA_END (UNCACHED_MEM_BASE + 0x100000 + 0x14000000)  //128MB + 1MB + 320MB
+
+int file_load_raw(char *path, char *buffer, unsigned int buffer_size);
 
 #define USE_LODEPNG
 
@@ -545,8 +549,6 @@ unsigned int file_read_profile(char *profile_name, int saved_config_number, char
        }
    }
 
-   log_info("Loading file: %s", path);
-
    result = f_read (&file, command_string, buffer_size, &bytes_read);
 
    if (result != FR_OK) {
@@ -611,6 +613,94 @@ void scan_cpld_filenames(char cpld_filenames[MAX_CPLD_FILENAMES][MAX_FILENAME_WI
     close_filesystem();
 }
 
+// Diagnostics/profile-filter only: does this profile's "sampling=" line
+// request a rate that needs more than 6-bit TTL capture? Used to hide (not
+// delete) profiles that don't apply when the "Profile List (6-bit only)"
+// feature is enabled. Fails open (returns 0 / "keep visible") if the file
+// can't be read, the active CPLD driver doesn't classify rates, or the
+// filter feature itself is off.
+static int profile_needs_more_than_6bit(char *txt_path) {
+    if (!get_feature(F_PROFILE_FILTER) || !cpld->rate_exceeds_6bit) {
+        return 0;
+    }
+    char buffer[1024];
+    // Use the raw open/read/close (no mount/unmount): this runs while
+    // scan_profiles() still has an open directory handle on the same
+    // filesystem, and file_load()'s close_filesystem() unmounts the card,
+    // which corrupts that in-progress directory scan.
+    int bytes = file_load_raw(txt_path, buffer, sizeof(buffer) - 1);
+    if (bytes <= 0) {
+        return 0;
+    }
+    char *prop = get_prop(buffer, "sampling");
+    if (!prop) {
+        return 0;
+    }
+    param_t *params = cpld->get_params();
+    int cpld_ver = (cpld->get_version() >> VERSION_DESIGN_BIT) & 0x0F;
+    int index = (cpld_ver == DESIGN_ATOM) ? 0 : 1;
+    char *tok = strtok(prop, ",");
+    int i = index;
+    while (tok) {
+        param_t *param = params + i;
+        if (param->key < 0) {
+            break;
+        }
+        if (strcmp(param->label, "Sample Mode") == 0) {
+            return cpld->rate_exceeds_6bit(atoi(tok));
+        }
+        tok = strtok(NULL, ",");
+        i++;
+    }
+    return 0;
+}
+
+// Same idea as profile_needs_more_than_6bit(), but for a sub-profile folder
+// (e.g. Profiles/.../IBM PC Compatible/EGA/): keeps the folder visible if
+// at least one .txt inside it is 6-bit-safe, since the folder itself isn't
+// a single sampling= source. Uses its own DIR/FILINFO (never the caller's)
+// since this runs nested inside scan_profiles()'s own active directory scan.
+static int folder_has_6bit_profile(char *folder_path) {
+    if (!get_feature(F_PROFILE_FILTER) || !cpld->rate_exceeds_6bit) {
+        return 1;
+    }
+    FRESULT res;
+    DIR sub_dir;
+    static FILINFO sub_fno;
+    int found = 0;
+    res = f_opendir(&sub_dir, folder_path);
+    if (res != FR_OK) {
+        return 1;  // can't inspect it -- fail open, keep it visible
+    }
+    for (;;) {
+        res = f_readdir(&sub_dir, &sub_fno);
+        if (res != FR_OK || sub_fno.fname[0] == 0) {
+            break;
+        }
+        if (sub_fno.fattrib & AM_DIR) {
+            continue;  // only one level deep
+        }
+        size_t len = strlen(sub_fno.fname);
+        if (len <= 4 || strcasecmp(sub_fno.fname + len - 4, ".txt") != 0) {
+            continue;
+        }
+        char sub_txt_path[MAX_STRING_SIZE * 3];
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-truncation"
+        // Real paths here never come close to this buffer's size; GCC's
+        // worst-case analysis on nested %s/%s concatenation is overly
+        // pessimistic, and snprintf truncates safely regardless.
+        snprintf(sub_txt_path, sizeof(sub_txt_path), "%s/%s", folder_path, sub_fno.fname);
+#pragma GCC diagnostic pop
+        if (!profile_needs_more_than_6bit(sub_txt_path)) {
+            found = 1;
+            break;
+        }
+    }
+    f_closedir(&sub_dir);
+    return found;
+}
+
 void scan_profiles(char *prefix, char manufacturer_names[MAX_PROFILES][MAX_PROFILE_WIDTH], char profile_names[MAX_PROFILES][MAX_PROFILE_WIDTH], int has_sub_profiles[MAX_PROFILES], char *path, size_t *mcount, size_t *count) {
     int initial_count = *count;
     FRESULT res;
@@ -619,7 +709,6 @@ void scan_profiles(char *prefix, char manufacturer_names[MAX_PROFILES][MAX_PROFI
     char fpath[MAX_STRING_SIZE];
     static FILINFO fno;
     init_filesystem();
-    log_info("Reading path: %s", path);
     res = f_opendir(&dir, path);
     if (res == FR_OK) {
         for (;;) {
@@ -649,7 +738,6 @@ void scan_profiles(char *prefix, char manufacturer_names[MAX_PROFILES][MAX_PROFI
         qsort(manufacturer_names, *mcount, sizeof *manufacturer_names, string_compare);
         for (int i = 0; i < *mcount; i++) {
             sprintf(fpath, "%s/%s", path, manufacturer_names[i]);
-            log_info("Scanning folder: %s", fpath);
             res = f_opendir(&dir, fpath);
             //log_info("result %X", res);
             if (res == FR_OK) {
@@ -659,9 +747,12 @@ void scan_profiles(char *prefix, char manufacturer_names[MAX_PROFILES][MAX_PROFI
                     if (fno.fattrib & AM_DIR && strcmp(fno.fname, PAXHEADER) != 0) {
                         fno.fname[MAX_PROFILE_WIDTH - 1] = 0;
                         if (mono_board_detected() == 0 || (mono_board_detected() == 1 && fno.fname[strlen(fno.fname) - 1] != '_')) {
-                            sprintf(profile_names[*count], "%s%s/%s", prefix, manufacturer_names[i], fno.fname);
-                            log_info("Found profile: %s",  profile_names[*count]);
-                            (*count)++;
+                            char sub_folder_path[MAX_STRING_SIZE * 3];
+                            snprintf(sub_folder_path, sizeof(sub_folder_path), "%s/%s", fpath, fno.fname);
+                            if (folder_has_6bit_profile(sub_folder_path)) {
+                                sprintf(profile_names[*count], "%s%s/%s", prefix, manufacturer_names[i], fno.fname);
+                                (*count)++;
+                            }
                         }
                     } else {
                         if (fno.fname[0] != '.' && strlen(fno.fname) > 4 && strcmp(fno.fname, DEFAULTTXT_STRING) != 0) {
@@ -670,9 +761,12 @@ void scan_profiles(char *prefix, char manufacturer_names[MAX_PROFILES][MAX_PROFI
                                 fno.fname[MAX_PROFILE_WIDTH - 1] = 0;
                                 fno.fname[strlen(fno.fname) - 4] = 0;
                                 if (mono_board_detected() == 0 || (mono_board_detected() == 1 && fno.fname[strlen(fno.fname) - 1] != '_')) {
-                                    sprintf(profile_names[*count], "%s%s/%s", prefix, manufacturer_names[i], fno.fname);
-                                    log_info("Found profile: %s",  profile_names[*count]);
-                                    (*count)++;
+                                    char txt_path[MAX_STRING_SIZE * 2];
+                                    snprintf(txt_path, sizeof(txt_path), "%s/%s.txt", fpath, fno.fname);
+                                    if (!profile_needs_more_than_6bit(txt_path)) {
+                                        sprintf(profile_names[*count], "%s%s/%s", prefix, manufacturer_names[i], fno.fname);
+                                        (*count)++;
+                                    }
                                 }
                             }
                         }
@@ -809,7 +903,6 @@ int file_load_raw(char *path, char *buffer, unsigned int buffer_size) {
    FRESULT result;
    FIL file;
    unsigned int bytes_read = 0;
-   log_info("Loading file %s", path);
    result = f_open(&file, path, FA_READ);
    if (result != FR_OK) {
       log_warn("Failed to open %s (result = %d)", path, result);
@@ -841,7 +934,6 @@ int file_load_chunk_raw(char *path, char *buffer, unsigned int file_offset, unsi
    FRESULT result;
    FIL file;
    unsigned int bytes_read = 0;
-   log_info("Loading file %s : Chunk 0x%X", path, file_offset);
    result = f_open(&file, path, FA_READ);
    if (result != FR_OK) {
       log_warn("Failed to open %s (result = %d)", path, result);

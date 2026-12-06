@@ -1,6 +1,13 @@
 #ifndef RGB_TO_HDMI_H
 #define RGB_TO_HDMI_H
 
+enum monitor_audio_capability {
+	MONITOR_AUDIO_UNKNOWN,
+	MONITOR_AUDIO_DVI,
+	MONITOR_AUDIO_NOT_ADVERTISED,
+	MONITOR_AUDIO_CAPABLE
+};
+
 // Property setters/getters
 void set_config_overscan(int l, int r, int t, int b);
 void get_config_overscan(int *l, int *r, int *t, int *b);
@@ -17,6 +24,11 @@ void set_hdmi_auto(int value, int reboot);
 void set_scaling(int mode, int reboot);
 void set_frontend(int value, int save);
 void set_general_reboot();
+void pet_watchdog(int seconds);
+void set_monitor_audio_capability(int capability);
+int get_monitor_audio_capability();
+void set_monitor_audio_formats(const char *formats);
+const char *get_monitor_audio_formats();
 void set_ntsccolour(int value);
 void set_timingset(int value);
 int  get_adjusted_ntscphase();

@@ -24,6 +24,7 @@
 #include "cpld_null.h"
 #include "geometry.h"
 #include "filesystem.h"
+#include "rgb_to_hdmi.h"
 #include "rgb_to_fb.h"
 #include "jtag/update_cpld.h"
 #include "vid_cga_comp.h"
@@ -255,6 +256,8 @@ static int restricted_slew_rate = 0;
 static unsigned int framebuffer = 0;
 static unsigned int framebuffer_topbits = 0;
 static int hdmi_error_ppm = 0;
+static int monitor_audio_capability = MONITOR_AUDIO_UNKNOWN;
+static char monitor_audio_formats[128] = "";
 static int system_stable = 0;
 static volatile uint32_t display_list_index = 0;
 volatile uint32_t* display_list;
@@ -262,6 +265,9 @@ volatile uint32_t* pi4_hdmi0_regs;
 
 
 
+// The 6-bit-only profile filter (F_PROFILE_FILTER) defaults to off, matching
+// original out-of-box behavior; it's still available as a manual toggle in
+// the Settings Menu for boards that want it.
 static int parameters[MAX_PARAMETERS] = {0};
 
 
@@ -357,9 +363,32 @@ void delay_in_arm_cycles_cpu_adjust(int cycles) {
 }
 
 void reboot() {
+    log_warn("RESET REQUESTED: reboot_required=0x%02X", reboot_required);
+    log_save("/Log.txt");
     *PM_WDOG = PM_PASSWORD | 1;
     *PM_RSTC = PM_PASSWORD | PM_RSTC_WRCFG_FULL_RESET;
     while(1);
+}
+
+// Stall-recovery watchdog: arms/refreshes the hardware watchdog for
+// `seconds` (independent countdown, runs regardless of what the ARM core is
+// doing). Call once per completed main-loop iteration; if the loop ever
+// hangs (e.g. waiting on vsync/genlock timing that never arrives with no
+// monitor attached) for longer than `seconds` without getting back here,
+// the watchdog fires on its own and forces the same full reset reboot()
+// triggers manually -- automating the manual-reset recovery that already
+// works, instead of hanging forever.
+// seconds <= 0 disarms it (reset-on-expiry config cleared) -- used once a
+// real monitor is confirmed present, so this can't interfere with
+// legitimately long operations (e.g. CPLD firmware updates).
+void pet_watchdog(int seconds) {
+    if (seconds <= 0) {
+        *PM_RSTC = PM_PASSWORD | (*PM_RSTC & PM_RSTC_WRCFG_CLR);
+        return;
+    }
+    uint32_t ticks = ((uint32_t) seconds << 16) & PM_WDOG_TIME_SET;
+    *PM_WDOG = PM_PASSWORD | ticks;
+    *PM_RSTC = PM_PASSWORD | (*PM_RSTC & PM_RSTC_WRCFG_CLR) | PM_RSTC_WRCFG_FULL_RESET;
 }
 
 // 0     0 Hz     Ground
@@ -459,6 +488,24 @@ uint32_t palette_address_offset;
 }
 
 #ifdef USE_PROPERTY_INTERFACE_FOR_FB
+
+// Bounded poll of a display list RAM word until it stops reading as the
+// "not yet written" sentinel (0xff000000), instead of spinning forever.
+// Returns 1 and stores the final value in *out on success; returns 0 on
+// timeout (e.g. no monitor / GPU never updated the display list) so the
+// caller can fail safely instead of hanging the boot.
+#define DISPLAY_LIST_POLL_LIMIT 2000000
+static int poll_display_list_word(uint32_t index, uint32_t sentinel, unsigned int *out) {
+    for (int attempt = 0; attempt < DISPLAY_LIST_POLL_LIMIT; attempt++) {
+        unsigned int value = display_list[index];
+        if (value != sentinel) {
+            *out = value;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 // this is the current one used
 static void init_framebuffer(capture_info_t *capinfo) {
 static int last_width = -1;
@@ -485,7 +532,9 @@ int height = 0;
     #endif
        RPI_PropertyAddTag(TAG_SET_DEPTH, capinfo->bpp);
 
-       RPI_PropertyProcess();
+         if (RPI_PropertyProcess() < 0) {
+             log_warn("Dummy framebuffer property request failed or timed out");
+         }
 
 
         // FIXME: A small delay (like the log) is neccessary here
@@ -572,32 +621,66 @@ int height = 0;
     RPI_PropertyAddTag(TAG_GET_PHYSICAL_SIZE);
     RPI_PropertyAddTag(TAG_GET_DEPTH);
 
-    RPI_PropertyProcess();
+        int property_result = RPI_PropertyProcess();
 
     // FIXME: A small delay (like the log) is neccessary here
     // or the RPI_PropertyGet seems to return garbage
     delay_in_arm_cycles_cpu_adjust(4000000);
     log_info("Initialised Framebuffer");
 
-    if ((mp = RPI_PropertyGet(TAG_GET_PHYSICAL_SIZE))) {
-      width = mp->data.buffer_32[0];
-      height = mp->data.buffer_32[1];
-      if (width != adjusted_width || height != adjusted_height) {
-          log_info("Invalid frame buffer dimensions %d/%d, %d/%d - maybe HDMI not connected - rebooting", width, adjusted_width, height, adjusted_height);
-          delay_in_arm_cycles_cpu_adjust(1000000000);
-          reboot();
+        if (property_result < 0) {
+            log_warn("Framebuffer property request failed or timed out; retaining previous framebuffer state");
+        }
+
+        if (property_result >= 0 && (mp = RPI_PropertyGet(TAG_GET_PHYSICAL_SIZE)) && mp->response_ok) {
+      if (mp->byte_length >= 8) {
+          width = mp->data.buffer_32[0];
+          height = mp->data.buffer_32[1];
+                    if (width == 0 || height == 0) {
+                            log_warn("Framebuffer physical-size reply contained zero dimensions; retaining previous geometry");
+                    } else if (width != adjusted_width || height != adjusted_height) {
+              log_warn("Framebuffer dimensions %d/%d differ from requested %d/%d; continuing", width, height, adjusted_width, adjusted_height);
+          }
+      } else {
+          log_warn("Framebuffer physical-size reply shorter than expected; ignoring stale data");
       }
+    } else {
+      log_warn("Framebuffer physical-size query failed or timed out; using requested geometry");
     }
 
-    if ((mp = RPI_PropertyGet(TAG_GET_PITCH))) {
-      capinfo->pitch = mp->data.buffer_32[0];
+    if (property_result >= 0 && (mp = RPI_PropertyGet(TAG_GET_PITCH)) && mp->response_ok) {
+      if (mp->byte_length >= 4) {
+          if (mp->data.buffer_32[0] != 0) {
+              capinfo->pitch = mp->data.buffer_32[0];
+          } else {
+              log_warn("Framebuffer pitch reply contained zero; retaining previous pitch");
+          }
+      } else {
+          log_warn("Framebuffer pitch reply shorter than expected; ignoring stale data");
+      }
       //log_info("Pitch: %d bytes", capinfo->pitch);
+    } else {
+      log_warn("Framebuffer pitch query failed or timed out; keeping existing pitch");
     }
 
-    if ((mp = RPI_PropertyGet(TAG_ALLOCATE_BUFFER))) {
-      framebuffer = (unsigned int)mp->data.buffer_32[0];
-      // On the Pi 2/3 the mailbox returns the address with bits 31..30 set, which is wrong
-      capinfo->fb = (unsigned char *)(framebuffer & 0x3fffffff);
+    if (property_result >= 0 && (mp = RPI_PropertyGet(TAG_ALLOCATE_BUFFER)) && mp->response_ok) {
+      if (mp->byte_length >= 4) {
+          if (mp->data.buffer_32[0] != 0) {
+              framebuffer = (unsigned int)mp->data.buffer_32[0];
+              // On the Pi 2/3 the mailbox returns the address with bits 31..30 set, which is wrong
+              capinfo->fb = (unsigned char *)(framebuffer & 0x3fffffff);
+          } else {
+              log_warn("Framebuffer allocation reply contained a null address; retaining previous framebuffer");
+          }
+      } else {
+          log_warn("Framebuffer allocation reply shorter than expected; ignoring stale data");
+      }
+    } else {
+      log_warn("Framebuffer allocation failed or timed out; leaving framebuffer address unchanged");
+    }
+
+    if (capinfo->fb == NULL || capinfo->pitch <= 0 || width <= 0 || height <= 0) {
+        log_warn("Framebuffer state is incomplete after property request: fb=%08X pitch=%d size=%dx%d", (unsigned int)capinfo->fb, capinfo->pitch, width, height);
     }
 
 
@@ -620,13 +703,15 @@ int height = 0;
     wait_for_pi_fieldsync();
     wait_for_pi_fieldsync();
     unsigned int dli;
+    int display_list_valid = 1;
     //read the index pointer into the display list RAM
     display_list_index = (uint32_t) *SCALER_DISPLIST1;
     display_list_offset = 0;
     for(int i = 6; i > 3; i--) {
-        do {
-            dli = display_list[display_list_index + i];
-        } while (dli == 0xff000000);
+        if (!poll_display_list_word(display_list_index + i, 0xff000000, &dli)) {
+            display_list_valid = 0;
+            break;
+        }
         if ((dli & 0x3fffffff) == (framebuffer & 0x3fffffff)) {         //start of frame buffer moves in position depending on scaling and resolution so search for it
             display_list_offset = i;
         }
@@ -639,23 +724,32 @@ int height = 0;
 #endif
     }
 
-    do {
-        framebuffer_topbits = display_list[display_list_index + display_list_offset];
-    } while (framebuffer_topbits == 0xff000000);
+    if (display_list_valid && !poll_display_list_word(display_list_index + display_list_offset, 0xff000000, &framebuffer_topbits)) {
+        display_list_valid = 0;
+    }
     framebuffer_topbits &= 0xc0000000;
 
-    // modify display list if 16bpp to switch from RGB 565 to ARGB 4444
-    if (capinfo->bpp == 16) {
-        do {
-            dli = display_list[display_list_index];
-        } while (dli == 0xFF000000);
-        display_list[display_list_index] = (dli & ~0x600f) | (PIXEL_ORDER << 13) | PIXEL_FORMAT;
-        //log_info("Modified display list word at %08X = %08X", display_list_index, display_list[display_list_index]);
+    if (!display_list_valid) {
+        // GPU never produced a valid display list entry (e.g. no monitor / failed
+        // framebuffer allocation): don't hang, and don't touch the display list or
+        // palette based on unconfirmed data. Mark the offset invalid so downstream
+        // users of display_list_offset (e.g. write_palette) skip it safely.
+        display_list_offset = -1;
+        log_warn("Display list did not become valid; skipping display list/palette update this cycle");
+    } else {
+        // modify display list if 16bpp to switch from RGB 565 to ARGB 4444
+        if (capinfo->bpp == 16) {
+            if (poll_display_list_word(display_list_index, 0xFF000000, &dli)) {
+                display_list[display_list_index] = (dli & ~0x600f) | (PIXEL_ORDER << 13) | PIXEL_FORMAT;
+                //log_info("Modified display list word at %08X = %08X", display_list_index, display_list[display_list_index]);
+            } else {
+                log_warn("Display list word for 16bpp pixel format patch never became valid; skipping");
+            }
+        }
 
+        //Initialize the palette
+        osd_update_palette(0);
     }
-
-    //Initialize the palette
-    osd_update_palette(0);
 
     //log_info("Size: %dx%d (req %dx%d). Addr: %8.8X (%8.8X)", width, height, capinfo->width, capinfo->height, (unsigned int)capinfo->fb, framebuffer);
     log_info("Size: %dx%d (req %dx%d). Addr: %8.8X (%8.8X) Offset = %d, %1X", width, height, capinfo->width, capinfo->height, (unsigned int)capinfo->fb, framebuffer, display_list_offset, framebuffer_topbits >> 28);
@@ -1793,7 +1887,8 @@ static void init_hardware() {
    _init_cycle_counter();
    RPI_SetGpioPinFunction(MODE7_PIN,    FS_OUTPUT);
    RPI_SetGpioValue(MODE7_PIN,          1);
-   get_hdisplay(); //forces early reboot if no hdmi connector fitted
+    log_info("Early HDMI geometry probe: %dx%d", get_hdisplay(), get_vdisplay());
+    log_save("/Log.txt");
 
 #ifdef RPI4
    *EMMC_LEGACY = *EMMC_LEGACY | 2;  //bit enables legacy SD controller
@@ -2696,7 +2791,9 @@ void DPMS(int dpms_state) {
        // rpi_mailbox_property_t *mp;
         RPI_PropertyInit();
         RPI_PropertyAddTag(TAG_BLANK_SCREEN, dpms_state);
-        RPI_PropertyProcess();
+        if (RPI_PropertyProcess() < 0) {
+            log_warn("DPMS property request failed or timed out; continuing with capture restart");
+        }
         //todo fix wrong buffer after call?
         //have to wait for field sync for display list to be updated
         wait_for_fake_pi_fieldsync();
@@ -2856,6 +2953,26 @@ int get_50hz_state() {
     }
     return -1;
 }
+
+void set_monitor_audio_capability(int capability) {
+    monitor_audio_capability = capability;
+}
+
+int get_monitor_audio_capability() {
+    return monitor_audio_capability;
+}
+
+// Diagnostics only (OSD/logging): the audio formats the monitor's EDID advertised.
+// Does not affect the real audio hardware/transport path in src/audio/.
+void set_monitor_audio_formats(const char *formats) {
+    strncpy(monitor_audio_formats, formats, sizeof(monitor_audio_formats) - 1);
+    monitor_audio_formats[sizeof(monitor_audio_formats) - 1] = '\0';
+}
+
+const char *get_monitor_audio_formats() {
+    return monitor_audio_formats;
+}
+
 void set_hdmi_auto(int value, int reboot) {
     parameters[F_HDMI_AUTO] = value;
     if (reboot == 0) {
@@ -3357,6 +3474,7 @@ void rgb_to_hdmi_main() {
    int last_sync_edge = -1;
    int last_gscaling = -1;
    int refresh_osd = 0;
+    int boot_diagnostics = 1;
    char osdline[80];
    capture_info_t last_capinfo;
    clk_info_t last_clkinfo;
@@ -3429,14 +3547,37 @@ void rgb_to_hdmi_main() {
            log_info("Second core NOT available");
        }
    }
-   initialise_audio_capture_on_VC1();
+    log_info("Boot checkpoint: before audio hardware detection");
+    log_save("/Log.txt");
+    initialise_audio_capture_on_VC1();
+    log_info("Boot checkpoint: audio hardware detection complete");
+    log_save("/Log.txt");
 
    while (1) {
       log_info("-----------------------LOOP------------------------");
+        // Only arm the stall-recovery watchdog while there's no confirmed
+        // monitor (unknown capability / geometry fallback) -- this is the
+        // scenario that was observed to hang, and scoping it this way means
+        // it can never interfere with a normal, longer-running operation
+        // (e.g. a CPLD firmware update) once a real monitor is present.
+        if (get_monitor_audio_capability() == MONITOR_AUDIO_UNKNOWN || geometry_display_fallback_active()) {
+            pet_watchdog(15);
+        } else {
+            pet_watchdog(0);
+        }
+        osd_recheck_monitor();
       if (parameters[F_PROFILE] != last_profile || last_saved_config_number != parameters[F_SAVED_CONFIG]) {
           last_subprofile  = -1;
       }
+      if (boot_diagnostics) {
+          log_info("Boot checkpoint: before setup_profile");
+          log_save("/Log.txt");
+      }
       setup_profile(parameters[F_PROFILE] != last_profile || last_subprofile != parameters[F_SUB_PROFILE] || last_saved_config_number != parameters[F_SAVED_CONFIG]);
+      if (boot_diagnostics) {
+          log_info("Boot checkpoint: setup_profile complete");
+          log_save("/Log.txt");
+      }
       if ((parameters[F_AUTO_SWITCH] != AUTOSWITCH_OFF) && sub_profiles_available(parameters[F_PROFILE]) && ((result & (RET_SYNC_TIMING_CHANGED | RET_SYNC_STATE_CHANGED)) || parameters[F_PROFILE] != last_profile || last_subprofile != parameters[F_SUB_PROFILE] || restart_profile)) {
          int new_sub_profile = autoswitch_detect(one_line_time_ns, lines_per_vsync, capinfo->detected_sync_type & SYNC_BIT_MASK);
          if (new_sub_profile >= 0) {
@@ -3464,7 +3605,15 @@ void rgb_to_hdmi_main() {
       last_saved_config_number = parameters[F_SAVED_CONFIG];
       last_gscaling = gscaling;
       //log_info("Setting up frame buffer");
+      if (boot_diagnostics) {
+          log_info("Boot checkpoint: before init_framebuffer");
+          log_save("/Log.txt");
+      }
       init_framebuffer(capinfo);
+      if (boot_diagnostics) {
+          log_info("Boot checkpoint: init_framebuffer complete");
+          log_save("/Log.txt");
+      }
       //log_info("Done setting up frame buffer");
       //log_info("Peripheral base = %08X", _get_peripheral_base());
 
@@ -3749,6 +3898,11 @@ void rgb_to_hdmi_main() {
          log_debug("Entering rgb_to_fb, flags=%08x", flags);
          result = rgb_to_fb(capinfo, flags);
          log_debug("Leaving rgb_to_fb, result=%04x", result);
+         if (boot_diagnostics) {
+             log_info("Boot checkpoint: first rgb_to_fb complete, result=%04x", result);
+             log_save("/Log.txt");
+             boot_diagnostics = 0;
+         }
       //log_info("Audio capture error count = %d", SMI_DSR0[5]);
          capinfo->palette_control = old_palette_control;
          flags = old_flags;
@@ -3963,15 +4117,17 @@ void kernel_main(unsigned int r0, unsigned int r1, unsigned int atags)
     RPI_PropertyAddTag(TAG_SET_PHYSICAL_SIZE, 64, 64);
     RPI_PropertyAddTag(TAG_SET_VIRTUAL_SIZE, 64, 64);
     RPI_PropertyAddTag(TAG_SET_DEPTH, capinfo->bpp);
-    RPI_PropertyProcess();
+    int initial_property_result = RPI_PropertyProcess();
         // FIXME: A small delay (like the log) is neccessary here
         // or the RPI_PropertyGet seems to return garbage
     int k = 0;
     for (int j = 0; j < 100000; j++) {
         k = k + j;
     }
-    if ((mp = RPI_PropertyGet(TAG_ALLOCATE_BUFFER))) {
+        if (initial_property_result >= 0 && (mp = RPI_PropertyGet(TAG_ALLOCATE_BUFFER)) && mp->response_ok && mp->byte_length >= 4) {
       frame_buffer_start = (unsigned int)mp->data.buffer_32[0];
+        } else {
+            log_warn("Initial framebuffer allocation response unavailable; disabling cached screen setup");
     }
     frame_buffer_start &= 0x3fffffff;
 #if defined(USE_CACHED_SCREEN)
@@ -3981,6 +4137,7 @@ void kernel_main(unsigned int r0, unsigned int r1, unsigned int atags)
 #endif
     //_enable_unaligned_access();  //do not use for an armv6 to armv8 compatible binary
 
+    log_load_existing("/Log.txt");
     log_info("***********************RESET***********************");
     log_info("RGB to HDMI booted");
 #ifdef USE_ARM_CAPTURE

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <export version="D">
   <design>
-    <source>L:\v5\rgb-to-hdmi.sch</source>
+    <source>rgb-to-hdmi.sch</source>
     <date>18/10/2019 21:13:39</date>
     <tool>Eeschema (5.1.4)-1</tool>
     <sheet number="1" name="/" tstamps="/">
@@ -486,16 +486,16 @@
   </libparts>
   <libraries>
     <library logical="Device">
-      <uri>C:\Program Files\KiCad\share\kicad\library/Device.lib</uri>
+      <uri>Device.lib</uri>
     </library>
     <library logical="Jumper">
-      <uri>C:\Program Files\KiCad\share\kicad\library/Jumper.lib</uri>
+      <uri>Jumper.lib</uri>
     </library>
     <library logical="rgb-to-hdmi-rescue">
-      <uri>L:\v5/rgb-to-hdmi-rescue.lib</uri>
+      <uri>rgb-to-hdmi-rescue.lib</uri>
     </library>
     <library logical="xc9572xl">
-      <uri>L:\v5/xc9572xl.lib</uri>
+      <uri>xc9572xl.lib</uri>
     </library>
   </libraries>
   <nets>

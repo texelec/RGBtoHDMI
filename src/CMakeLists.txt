@@ -35,6 +35,16 @@ cmake_minimum_required( VERSION 2.8 )
 # cross-compiler's ability to compile a simple program because that will fail
 project( rgb_to_hdmi C ASM )
 
+option(TEXELEC_SWAP_BUTTONS "Swap SW1 and SW3 GPIO assignments" OFF)
+if(TEXELEC_SWAP_BUTTONS)
+    add_definitions(-DTEXELEC_SWAP_BUTTONS=1)
+endif()
+
+option(ENABLE_MONITOR_FAULT_TEST "Log synthetic EDID and CTA parser fault cases" OFF)
+if(ENABLE_MONITOR_FAULT_TEST)
+    add_definitions(-DENABLE_MONITOR_FAULT_TEST=1)
+endif()
+
 set( CMAKE_C_FLAGS "${CMAKE_C_FLAGS}" )
 
 # Add any C compiler flags here. The C flags concerned with processor tuning
@@ -185,8 +195,11 @@ include_directories(${CMAKE_CURRENT_BINARY_DIR})
 add_custom_target(gitversion ALL)
 
 add_custom_command(
-    TARGET gitversion
-    COMMAND bash version.sh
+    TARGET gitversion POST_BUILD
+    COMMAND ${CMAKE_COMMAND}
+        -DPROJECT_SOURCE_DIR=${PROJECT_SOURCE_DIR}
+        -DOUTPUT_FILE=${CMAKE_CURRENT_BINARY_DIR}/gitversion.h
+        -P ${PROJECT_SOURCE_DIR}/version.cmake
 )
 
 add_dependencies(rgb-to-hdmi gitversion)

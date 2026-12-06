@@ -9,8 +9,8 @@ TARGETEXTENSION = .exe
 # If Visual Studio is unable to find <windows.h> when compiling vlink, try enabling the two
 # lines below, and point them to where you have installed the Win32 Platform SDK.
 
-#WIN32_PLATFORMSDK_INCLUDE = "/IC:\Code\Win32 Platform SDK\Include" 
-#WIN32_PLATFORMSDK_LIB = "/LIBPATH:C:\Code\Win32 Platform SDK\Lib" 
+#WIN32_PLATFORMSDK_INCLUDE = "/I$(PLATFORM_SDK)/Include"
+#WIN32_PLATFORMSDK_LIB = "/LIBPATH:$(PLATFORM_SDK)/Lib"
 
 CC = cl 
 CCOUT = /Fo

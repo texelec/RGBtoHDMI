@@ -1,6 +1,6 @@
 (export (version D)
   (design
-    (source /home/dmb/atom/RGBtoHDMI/kicad/v2/rgb-to-hdmi.sch)
+    (source ../../kicad/v2/rgb-to-hdmi.sch)
     (date "Sat 08 Jul 2017 11:28:34 BST")
     (tool "Eeschema 4.0.6-e0-6349~53~ubuntu14.04.1")
     (sheet (number 1) (name /) (tstamps /)
@@ -395,7 +395,7 @@
     (library (logical 74xx)
       (uri /usr/share/kicad/library/74xx.lib))
     (library (logical xc9572xl)
-      (uri /home/dmb/atom/RGBtoHDMI/kicad/v2/xc9572xl.lib)))
+      (uri ../../kicad/v2/xc9572xl.lib)))
   (nets
     (net (code 5) (name "Net-(P1-Pad1)")
       (node (ref P1) (pin 1)))

@@ -1,6 +1,6 @@
 (export (version D)
   (design
-    (source C:\Github\RGBtoHDMI\kicad_Extender_PC_buffer\V1\buffer.sch)
+    (source buffer.sch)
     (date "13/03/2020 20:44:09")
     (tool "Eeschema (5.1.4)-1")
     (sheet (number 1) (name /) (tstamps /)
@@ -214,13 +214,13 @@
         (pin (num 4) (name Pin_4) (type passive)))))
   (libraries
     (library (logical 74xx)
-      (uri "C:\\Program Files\\KiCad\\share\\kicad\\library/74xx.lib"))
+      (uri "74xx.lib"))
     (library (logical Connector_Generic)
-      (uri "C:\\Program Files\\KiCad\\share\\kicad\\library/Connector_Generic.lib"))
+      (uri "Connector_Generic.lib"))
     (library (logical Device)
-      (uri "C:\\Program Files\\KiCad\\share\\kicad\\library/Device.lib"))
+      (uri "Device.lib"))
     (library (logical buffer-rescue)
-      (uri C:\Github\RGBtoHDMI\kicad_Extender_PC_buffer\V1/buffer-rescue.lib)))
+      (uri buffer-rescue.lib)))
   (nets
     (net (code 1) (name /GND)
       (node (ref U1) (pin 19))

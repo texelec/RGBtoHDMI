@@ -52,8 +52,10 @@ CMAKE_FORCE_C_COMPILER( ${TC_PATH}${CROSS_COMPILE}gcc GNU )
 # We must set the OBJCOPY setting into cache so that it's available to the
 # whole project. Otherwise, this does not get set into the CACHE and therefore
 # the build doesn't know what the OBJCOPY filepath is
-set( CMAKE_OBJCOPY      ${TC_PATH}${CROSS_COMPILE}objcopy
-    CACHE FILEPATH "The toolchain objcopy command " FORCE )
+if( NOT CMAKE_OBJCOPY )
+    set( CMAKE_OBJCOPY      ${TC_PATH}${CROSS_COMPILE}objcopy
+        CACHE FILEPATH "The toolchain objcopy command " )
+endif()
 
 # Set the CMAKE C flags (which should also be used by the assembler!
 

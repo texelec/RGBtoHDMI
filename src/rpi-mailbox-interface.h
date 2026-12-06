@@ -117,6 +117,7 @@ typedef enum {
 typedef struct {
    int tag;
    int byte_length;
+   int response_ok;
    union {
       int value_32;
       unsigned char buffer_8[PROP_SIZE];

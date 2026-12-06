@@ -275,9 +275,17 @@ typedef struct {
 // Quad Pixel input on GPIOs 2..13
 #define PIXEL_BASE   (2)
 
+#ifdef TEXELEC_SWAP_BUTTONS
+#define SW1_PIN      (19) // active low; TexElec hardware variant
+#else
 #define SW1_PIN      (16) // active low
+#endif
 #define SW2_PIN      (26) // active low
+#ifdef TEXELEC_SWAP_BUTTONS
+#define SW3_PIN      (16) // active low; TexElec hardware variant
+#else
 #define SW3_PIN      (19) // active low
+#endif
 #define PSYNC_PIN    (17)
 #define CSYNC_PIN    (23)
 #define MODE7_PIN    (25)
@@ -529,6 +537,10 @@ typedef struct {
 #define PM_WDOG (volatile uint32_t *)(_get_peripheral_base() + 0x100024)
 #define PM_PASSWORD 0x5a000000
 #define PM_RSTC_WRCFG_FULL_RESET 0x00000020
+// BCM283x watchdog: 20-bit countdown, 1 second = 1<<16 ticks (same constants
+// used by the Linux bcm2835_wdt driver). Max ~16s (0xfffff ticks).
+#define PM_WDOG_TIME_SET 0x000fffff
+#define PM_RSTC_WRCFG_CLR 0xffffffcf
 
 #define CM_PASSWORD                         0x5a000000
 #define CM_PLL_LOADCORE                       (1 << 4)

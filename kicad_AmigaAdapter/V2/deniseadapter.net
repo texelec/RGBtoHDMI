@@ -1,6 +1,6 @@
 (export (version D)
   (design
-    (source C:\Users\Reinhard\Documents\GitHub\RGBtoHDMI\kicad_AmigaAdapter\V2\deniseadapter.sch)
+    (source deniseadapter.sch)
     (date "22.09.2020 17:29:19")
     (tool "Eeschema (5.0.0)")
     (sheet (number 1) (name /) (tstamps /)
@@ -367,15 +367,15 @@
         (pin (num 5) (name VOUT) (type power_out)))))
   (libraries
     (library (logical 74xx)
-      (uri "C:\\Program Files\\KiCad\\share\\kicad\\library/74xx.lib"))
+      (uri "74xx.lib"))
     (library (logical Connector_Generic)
-      (uri "C:\\Program Files\\KiCad\\share\\kicad\\library/Connector_Generic.lib"))
+      (uri "Connector_Generic.lib"))
     (library (logical Device)
-      (uri "C:\\Program Files\\KiCad\\share\\kicad\\library/Device.lib"))
+      (uri "Device.lib"))
     (library (logical Jumper)
-      (uri "C:\\Program Files\\KiCad\\share\\kicad\\library/Jumper.lib"))
+      (uri "Jumper.lib"))
     (library (logical Regulator_Linear)
-      (uri "C:\\Program Files\\KiCad\\share\\kicad\\library/Regulator_Linear.lib")))
+      (uri "Regulator_Linear.lib")))
   (nets
     (net (code 1) (name "Net-(JDenise1-Pad14)")
       (node (ref JMainBoard2) (pin 11))

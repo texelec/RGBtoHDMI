@@ -1,6 +1,6 @@
 (export (version D)
   (design
-    (source /home/dmb/atom/RGBtoHDMI/kicad/v4/rgb-to-hdmi.sch)
+    (source ../../kicad/v4/rgb-to-hdmi.sch)
     (date "Tue 31 Jul 2018 10:26:21 BST")
     (tool "Eeschema 4.0.7-e2-6376~58~ubuntu16.04.1")
     (sheet (number 1) (name /) (tstamps /)
@@ -410,7 +410,7 @@
     (library (logical device)
       (uri /usr/share/kicad/library/device.lib))
     (library (logical rgb-to-hdmi-cache)
-      (uri /home/dmb/atom/RGBtoHDMI/kicad/v4/rgb-to-hdmi-cache.lib))
+      (uri ../../kicad/v4/rgb-to-hdmi-cache.lib))
     (library (logical xc9572xl)
       (uri xc9572xl.lib)))
   (nets

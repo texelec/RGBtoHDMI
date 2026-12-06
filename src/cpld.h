@@ -61,6 +61,10 @@ typedef struct {
    int (*show_cal_summary)(int line);
    void (*show_cal_details)(int line);
    void (*show_cal_raw)(int line);
+   // Diagnostics/profile-filter only: classify a raw "sample rate" value (as
+   // stored in a profile's sampling= line) as needing more than 6-bit TTL
+   // capture. Optional -- leave NULL if the driver doesn't support this.
+   int (*rate_exceeds_6bit)(int rate_value);
 } cpld_t;
 
 int diff_N_frames(capture_info_t *capinfo, int n, int elk);

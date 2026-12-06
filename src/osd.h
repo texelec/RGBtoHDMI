@@ -360,6 +360,7 @@ enum {
    F_OPTIMISE,
    F_LIVE_DEBUG,
    F_DEBUG_MENU,
+   F_PROFILE_FILTER,
 
    F_FRONTEND,       //must be last
 
@@ -368,6 +369,8 @@ enum {
 };
 
 void osd_init();
+int osd_recheck_monitor(void);
+int get_feature(int num);
 void osd_clear();
 void osd_write_palette(int new_active);
 void osd_set(int line, int attr, char *text);

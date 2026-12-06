@@ -1,6 +1,6 @@
 (export (version D)
   (design
-    (source /home/dmb/atom/RGBtoHDMI/kicad_atom/v1/rgb-to-hdmi.sch)
+    (source ../../kicad_atom/v1/rgb-to-hdmi.sch)
     (date "Thu 22 Nov 2018 11:41:28 GMT")
     (tool "Eeschema 5.0.1-33cea8e~68~ubuntu16.04.1")
     (sheet (number 1) (name /) (tstamps /)
@@ -571,7 +571,7 @@
     (library (logical Device)
       (uri /usr/share/kicad/library/Device.lib))
     (library (logical local)
-      (uri /home/dmb/atom/RGBtoHDMI/kicad_atom/v1/local.lib)))
+      (uri ../../kicad_atom/v1/local.lib)))
   (nets
     (net (code 1) (name "Net-(J2-Pad19)")
       (node (ref J2) (pin 19)))
